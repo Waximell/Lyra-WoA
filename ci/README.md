@@ -9,7 +9,7 @@ and native ARM64 binaries cannot be cross-built from the x64 release zip.
 | `.github/workflows/build-woa.yml` | 3 jobs: `probe` → `native` → `app` |
 | `ci/build-native.ps1` | vcpkg deps + `native/*Wrapper` CMake builds + DLL staging |
 | `ci/fetch-nuget-natives.ps1` | pulls SDL3 / libSkiaSharp / libHarfBuzzSharp for a RID from NuGet |
-| `ci/verify-package.ps1` | asserts the nine natives exist, are ARM64 and import-resolvable |
+| `ci/verify-package.ps1` | asserts the ten natives exist, match the expected machine and import-resolvable |
 | `ci/triplets/arm64-windows-release.cmake` | stock `arm64-windows` + Release-only (halves build time) |
 
 ## Why the wrapper DLLs ship with extra dependency DLLs
@@ -24,7 +24,7 @@ across module boundaries is a heap-ownership hazard.
 So this build takes the supported, boring route instead:
 
 * vcpkg triplet `arm64-windows-release` (dynamic CRT, dynamic libraries, Release only),
-* five wrapper DLLs renamed to the names `NativeLibraryLoader` looks for
+* six wrapper DLLs renamed to the names `NativeLibraryLoader` looks for
   (`basis_native.dll` → `libbasis_native.dll`, …),
 * every `installed/<triplet>/bin/*.dll` copied alongside them, plus the app-local VC++
   runtime (`msvcp140.dll`, `vcruntime140*.dll`), which Windows does not ship.

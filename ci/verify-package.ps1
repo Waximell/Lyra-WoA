@@ -34,6 +34,7 @@ $defaultRequired = @(
     'libtiff_native.dll'
     'libbasis_native.dll'
     'libjxl_native.dll'
+    'libraw_native.dll'
     'libSkiaSharp.dll'
     'libHarfBuzzSharp.dll'
 )

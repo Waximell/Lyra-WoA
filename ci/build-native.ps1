@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds the nine? no - the five C++ wrapper DLLs Lyra needs on Windows, plus every
+    Builds the six C++ wrapper DLLs Lyra needs on Windows, plus every
     dependency DLL they link against, into release/native/dist-windows/.
 
 .DESCRIPTION
@@ -8,7 +8,7 @@
       1. locate (or bootstrap) vcpkg
       2. vcpkg install the third-party libraries (single Release build)
       3. fetch the Binomial basis_universal transcoder sources (gitignored subdir)
-      4. cmake configure + build native/{Basis,Jxl,OpenEXR,OpenJPEG,TIFF}Wrapper
+      4. cmake configure + build native/{Basis,Jxl,LibRaw,OpenEXR,OpenJPEG,TIFF}Wrapper
       5. rename <name>_native.dll -> lib<name>_native.dll (the names NativeLibraryLoader
          looks for) and copy the vcpkg runtime DLLs alongside them
 
@@ -31,10 +31,11 @@ $ProgressPreference    = 'SilentlyContinue'
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 
-# The five wrapper targets, and the file name Lyra.Core's NativeLibraryLoader expects.
+# The six wrapper targets, and the file name Lyra.Core's NativeLibraryLoader expects.
 $wrappers = [ordered]@{
     'BasisWrapper'   = @{ Target = 'basis_native'; Out = 'libbasis_native.dll'  }
     'JxlWrapper'     = @{ Target = 'jxl_native';   Out = 'libjxl_native.dll'    }
+    'LibRawWrapper'  = @{ Target = 'raw_native';   Out = 'libraw_native.dll'    }
     'OpenEXRWrapper' = @{ Target = 'exr_native';   Out = 'libexr_native.dll'    }
     'OpenJPEGWrapper'= @{ Target = 'j2k_native';   Out = 'libj2k_native.dll'    }
     'TIFFWrapper'    = @{ Target = 'tiff_native';  Out = 'libtiff_native.dll'   }
@@ -46,6 +47,7 @@ $wrappers = [ordered]@{
 $ports = @(
     'zstd'
     'openjpeg'
+    'libraw'
     'tiff'
     'openexr'
     'libjxl'
