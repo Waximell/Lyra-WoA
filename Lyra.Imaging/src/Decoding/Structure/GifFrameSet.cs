@@ -1,0 +1,108 @@
+using Lyra.Imaging.Content.Variants;
+using Lyra.ManagedCodecs.Raster.Gif;
+using SkiaSharp;
+
+namespace Lyra.Imaging.Decoding.Structure;
+
+internal static class GifFrameSet
+{
+    /// <summary>
+    /// One entry per frame Skia can decode. Encoded sizes come from the block walk only when it
+    /// found the same frames, since a damaged file can make the two disagree.
+    /// </summary>
+    public static List<ImageVariant> Describe(SKCodecFrameInfo[] frames, GifBlocks? blocks, int width, int height)
+    {
+        var encoded = blocks?.Frames.Count == frames.Length ? blocks.Frames : null;
+
+        return
+        [
+            .. frames.Select((frame, i) => new ImageVariant(
+                Label: $"Frame {i + 1}",
+                Width: width,
+                Height: height,
+                Detail: FrameFacts.DescribeFrame(frame),
+                ByteSize: encoded?[i].EncodedBytes))
+        ];
+    }
+
+    /// <summary>
+    /// The file's facts, for the format panel. A GIF has no structure beyond its frames, which the
+    /// frame list already shows, so everything worth knowing about the stream goes here.
+    /// </summary>
+    public static void Describe(DecodeContext context, SKCodecFrameInfo[] frames, GifBlocks? blocks)
+    {
+        var animated = frames.Length > 1;
+
+        context.AddFormatSpecific("Format", blocks?.Version ?? "GIF");
+
+        if (blocks is { Frames.Count: 0 })
+            context.AddFormatSpecific("Frames", "none");
+
+        if (animated)
+        {
+            context.AddFormatSpecific("Frames", frames.Length.ToString());
+            context.AddFormatSpecific("Duration", FrameFacts.TotalDuration(frames));
+        }
+
+        if (blocks is null)
+            return;
+
+        if (animated)
+            context.AddFormatSpecific("Loop", DescribeLoop(blocks.LoopCount));
+
+        context.AddFormatSpecific("Palette", DescribePalette(blocks));
+
+        AddWhenAny(context, "Interlaced", blocks, f => f.Interlaced);
+        AddWhenAny(context, "Transparency", blocks, f => f.Transparent);
+
+        if (blocks.CommentCount > 0)
+            context.AddFormatSpecific("Comments", blocks.CommentCount.ToString());
+
+        if (blocks.Truncated)
+            context.AddFormatSpecific("Truncated", "stops before the trailer");
+    }
+
+    /// <summary>Why frame <paramref name="index"/> cannot be decoded whole, or null when it can.</summary>
+    public static string? ExplainPixelData(GifPixelDataCheck check, int index)
+    {
+        var name = $"Frame {index + 1}";
+        return check.Problem switch
+        {
+            GifPixelDataProblem.None => null,
+            GifPixelDataProblem.NoData => $"{name} has no pixel data",
+            GifPixelDataProblem.TooFewPixels => $"{name} holds {check.Pixels} of its {check.Expected} pixels",
+            GifPixelDataProblem.Corrupt => $"{name}'s pixel data is corrupt after {check.Pixels} of {check.Expected} pixels",
+            GifPixelDataProblem.InvalidCodeSize => $"{name} declares an invalid LZW code size ({check.CodeSize})",
+            _ => null
+        };
+    }
+
+    /// <summary>A row only when some frame has it, saying how many.</summary>
+    private static void AddWhenAny(DecodeContext context, string key, GifBlocks blocks, Func<GifFrameBlock, bool> has)
+    {
+        var count = blocks.Frames.Count(has);
+        if (count == 0)
+            return;
+
+        context.AddFormatSpecific(key, FrameFacts.Proportion(count, blocks.Frames.Count));
+    }
+
+    private static string DescribePalette(GifBlocks blocks)
+    {
+        var locals = blocks.Frames.Count(f => f.LocalPaletteSize > 0);
+
+        if (blocks.GlobalPaletteSize == 0)
+            return locals > 0 ? "local only" : "none";
+
+        var global = $"{blocks.GlobalPaletteSize} colors";
+        return locals > 0 ? $"{global}, {locals} local" : global;
+    }
+
+    private static string DescribeLoop(int? loopCount) => loopCount switch
+    {
+        null => "plays once",
+        0    => "forever",
+        1    => "1 repeat",
+        _    => $"{loopCount} repeats"
+    };
+}

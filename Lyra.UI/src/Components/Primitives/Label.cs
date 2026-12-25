@@ -61,6 +61,22 @@ public class Label : ComponentBase
         set => Set(ref _ellipsize, value);
     }
 
+    private EllipsisPlacement _ellipsisPlacement;
+
+    public EllipsisPlacement EllipsisPlacement
+    {
+        get => _ellipsisPlacement;
+        set
+        {
+            if (_ellipsisPlacement == value)
+                return;
+
+            _ellipsisPlacement = value;
+            _clippedFor = -1f;
+            Invalidate();
+        }
+    }
+
     // Font properties. GetFont notices a change and rebuilds, which also resets
     // the measure and clip caches - these only have to mark the frame dirty.
     private string _fontFamily = Fonts.MonospaceFamily;
@@ -98,15 +114,24 @@ public class Label : ComponentBase
     private float _textWidth;
     private SKFontMetrics _metrics;
 
+    // Font runs for Text; characters the font lacks are drawn with a fallback face.
+    private readonly List<TextRun> _runs = [];
+
     // What _font was built from, so a property change is noticed on next use.
     private FontKey _builtKey;
 
     // Cached ellipsis result. Truncation is a search over the string, and Render
     // runs every frame, so it is recomputed only when an input to it changes.
     private const string Ellipsis = "…";
+    
+    private const float ClipTolerance = 0.5f;
     private string? _clippedText;
     private float _clippedWidth;
     private float _clippedFor = -1f;
+    private readonly List<TextRun> _clippedRuns = [];
+
+    /// <summary>The text as last drawn, cut or not.</summary>
+    internal string? DrawnText { get; private set; }
 
     public Label(string text)
     {
@@ -156,7 +181,7 @@ public class Label : ComponentBase
                 MeasureFonts[key] = font;
             }
 
-            return font.MeasureText(text);
+            return FontFallback.Layout(text, font, null);
         }
     }
 
@@ -180,19 +205,25 @@ public class Label : ComponentBase
 
         return _font;
     }
-
-    protected override SKSize MeasureContent(SKSize availableSize)
+    
+    private SKFont EnsureLayout()
     {
         var font = GetFont();
 
         if (_measureDirty)
         {
-            using var paint = new SKPaint();
-            _textWidth = font.MeasureText(Text, paint);
+            _textWidth = FontFallback.Layout(Text, font, _runs);
             font.GetFontMetrics(out _metrics);
             _measureDirty = false;
             _clippedFor = -1f;
         }
+
+        return font;
+    }
+
+    protected override SKSize MeasureContent(SKSize availableSize)
+    {
+        EnsureLayout();
 
         var textHeight = _metrics.Descent - _metrics.Ascent;
         return new SKSize(_textWidth, textHeight);
@@ -206,18 +237,25 @@ public class Label : ComponentBase
 
     protected override void RenderContent(SKCanvas canvas, SKRect contentBounds)
     {
-        var font = GetFont();
+        var font = EnsureLayout();
 
         var text = Text;
         var textWidth = _textWidth;
+        var runs = _runs;
 
-        if (Ellipsize && _textWidth > contentBounds.Width)
+        if (Ellipsize && _textWidth > contentBounds.Width + ClipTolerance)
         {
             (text, textWidth) = Clip(font, contentBounds.Width);
+            runs = _clippedRuns;
 
             if (text.Length == 0)
+            {
+                DrawnText = "";
                 return;
+            }
         }
+
+        DrawnText = text;
 
         // Horizontal alignment within content bounds
         var textX = HorizontalAlign switch
@@ -238,7 +276,7 @@ public class Label : ComponentBase
         using var paint = new SKPaint();
         paint.Color = Color;
         paint.IsAntialias = Antialias;
-        canvas.DrawText(text, textX, textY, SKTextAlign.Left, font, paint);
+        FontFallback.Draw(canvas, runs, textX, textY, paint);
 
         if (Underline)
         {
@@ -263,34 +301,78 @@ public class Label : ComponentBase
         if (_clippedText is not null && _clippedFor == maxWidth)
             return (_clippedText, _clippedWidth);
 
-        var ellipsisWidth = font.MeasureText(Ellipsis);
+        var ellipsisWidth = FontFallback.Layout(Ellipsis, font, null);
         if (ellipsisWidth > maxWidth)
         {
             _clippedText = string.Empty;
             _clippedWidth = 0f;
             _clippedFor = maxWidth;
+            _clippedRuns.Clear();
             return (_clippedText, _clippedWidth);
         }
 
         var budget = maxWidth - ellipsisWidth;
 
+        _clippedText = EllipsisPlacement == EllipsisPlacement.Middle ? CutMiddle(font, budget) : CutEnd(font, budget);
+        _clippedWidth = FontFallback.Layout(_clippedText, font, _clippedRuns);
+        _clippedFor = maxWidth;
+
+        return (_clippedText, _clippedWidth);
+    }
+
+    private string CutEnd(SKFont font, float budget)
+    {
         var low = 0;
         var high = Text.Length;
 
         while (low < high)
         {
             var mid = (low + high + 1) / 2;
-            if (font.MeasureText(Text.AsSpan(0, mid)) <= budget)
+            if (FontFallback.Layout(Text.AsSpan(0, mid), font, null) <= budget)
                 low = mid;
             else
                 high = mid - 1;
         }
 
-        _clippedText = Text[..low] + Ellipsis;
-        _clippedWidth = font.MeasureText(_clippedText);
-        _clippedFor = maxWidth;
+        // Never cut a surrogate pair in half.
+        if (low > 0 && char.IsHighSurrogate(Text[low - 1]))
+            low--;
 
-        return (_clippedText, _clippedWidth);
+        return Text[..low] + Ellipsis;
+    }
+    
+    private string CutMiddle(SKFont font, float budget)
+    {
+        var low = 0;
+        var high = Text.Length;
+
+        while (low < high)
+        {
+            var mid = (low + high + 1) / 2;
+            var (head, tail) = Split(mid);
+
+            if (FontFallback.Layout(Text.AsSpan(0, head), font, null) + FontFallback.Layout(Text.AsSpan(Text.Length - tail), font, null) <= budget)
+                low = mid;
+            else
+                high = mid - 1;
+        }
+
+        var (keepHead, keepTail) = Split(low);
+        return Text[..keepHead] + Ellipsis + Text[(Text.Length - keepTail)..];
+    }
+
+    private (int Head, int Tail) Split(int keep)
+    {
+        var head = keep / 2;
+        var tail = keep - head;
+
+        if (head > 0 && char.IsHighSurrogate(Text[head - 1]))
+            head--;
+
+        if (tail > 0 && char.IsLowSurrogate(Text[Text.Length - tail]))
+            tail--;
+
+        return (head, tail);
     }
 
     // --------------------------------------------------------

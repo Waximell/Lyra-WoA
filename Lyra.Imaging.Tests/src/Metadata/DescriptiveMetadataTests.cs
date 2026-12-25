@@ -1,4 +1,4 @@
-using Lyra.Imaging.Content;
+using Lyra.Imaging.Content.Exif;
 using Lyra.Imaging.Metadata;
 using Lyra.Imaging.Tests.Support;
 using Xunit;
@@ -110,6 +110,27 @@ public class DescriptiveMetadataTests
         {
             Assert.Contains(new ExifEntry("Artist", "From XMP"),
                 MetadataProcessor.ParseMetadata(path).ToKeyValuePairs());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Camera_FallsBackToXmpWhenExifIsSilent()
+    {
+        var path = ExifJpegBuilder.Write(
+            make: "Canon",
+            xmp: new ExifJpegBuilder.XmpFields(Make: "Stale", Model: "EOS R5", LensModel: "RF24-70mm F2.8 L IS USM"));
+
+        try
+        {
+            var info = MetadataProcessor.ParseMetadata(path);
+
+            Assert.Equal("Canon", info.Make);
+            Assert.Equal("EOS R5", info.Model);
+            Assert.Equal("RF24-70mm F2.8 L IS USM", info.Lens);
         }
         finally
         {

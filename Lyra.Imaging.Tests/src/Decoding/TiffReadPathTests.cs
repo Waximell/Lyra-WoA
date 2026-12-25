@@ -1,4 +1,5 @@
 using Lyra.Imaging.Content;
+using Lyra.Imaging.Content.Variants;
 using Lyra.Imaging.Decoding.Decoders;
 using Lyra.Imaging.Decoding.Decoders.Tiff;
 using Lyra.Imaging.Interop;
@@ -59,7 +60,7 @@ public class TiffReadPathTests
     }
 
     [Fact]
-    public void SmallGray_AsImage_IsFetchedWholeFirst()
+    public async Task SmallGray_AsImage_IsFetchedWholeFirst()
     {
         Assert.SkipUnless(TiffNativeReady.Value, NotBuilt);
 
@@ -69,7 +70,7 @@ public class TiffReadPathTests
         using var composite = new Composite(new FileInfo(file.Path));
 
         composite.BeginLoadTiming();
-        new TiffDecoder().DecodeAsync(composite, TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+        await new TiffDecoder().DecodeAsync(composite, TestContext.Current.CancellationToken);
 
         {
             Assert.Equal(SKColorType.Gray8, Assert.IsType<RasterContent>(composite.Content).Image.ColorType);
@@ -308,7 +309,7 @@ public class TiffReadPathTests
     private static Decoded DecodeFirstPage(TiffBuilder.Page page)
     {
         var (file, composite) = Decode(TiffBuilder.Build(page, page));
-        var document = Assert.IsType<VariantRasterContent>(composite.Content);
+        var document = Assert.IsType<VariantContainer>(composite.Content);
 
         Assert.Equal(2, document.Variants.Count);
 

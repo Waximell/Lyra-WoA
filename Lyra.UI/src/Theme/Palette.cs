@@ -16,6 +16,7 @@ public static class Palette
         Faint               = new SKColor(100, 103, 108),
 
         SelectedForeground  = new SKColor(235, 175, 70),
+        SecondaryForeground = new SKColor(94, 196, 176),
         SelectedBackground  = new SKColor(255, 255, 255, 25),
         ForegroundDark      = new SKColor(28, 30, 33),
 
@@ -32,6 +33,8 @@ public static class Palette
         Danger              = new SKColor(155, 45, 45),
         HoverDanger         = new SKColor(170, 55, 55),
         PressedDanger       = new SKColor(135, 38, 38),
+
+        Warning             = new SKColor(217, 115, 59),
 
         Subtle              = new SKColor(255, 255, 255, 10),
         HoverSubtle         = new SKColor(255, 255, 255, 30),
@@ -59,6 +62,9 @@ public static class Palette
     // Solid amber accent
     public static SKColor SelectedForeground => _current.SelectedForeground;
 
+    // A second highlight, told apart from the selection colour
+    public static SKColor SecondaryForeground => _current.SecondaryForeground;
+
     // Selection / pick highlight
     public static SKColor SelectedBackground => _current.SelectedBackground;
 
@@ -81,6 +87,9 @@ public static class Palette
     public static SKColor Danger => _current.Danger;
     public static SKColor HoverDanger => _current.HoverDanger;
     public static SKColor PressedDanger => _current.PressedDanger;
+
+    // Warning text: something shown, but not whole. Kept apart from the amber selection colour.
+    public static SKColor Warning => _current.Warning;
 
     // Subtle
     public static SKColor Subtle => _current.Subtle;

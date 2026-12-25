@@ -1,4 +1,5 @@
 using Lyra.Imaging.Content;
+using Lyra.Imaging.Content.Status;
 using Lyra.Imaging.Loading;
 using Lyra.Imaging.Tests.Support;
 using Xunit;
@@ -27,20 +28,20 @@ public class ForegroundYieldRuleTests : IDisposable
         if (state != CompositeState.Pending)
             composite.BeginLoadTiming();
 
-        composite.State = state;
+        composite.MoveTo(state);
         return composite;
     }
 
     [Fact]
     public void AnotherImageLoadingOnScreen_IsWaitedFor()
     {
-        Assert.True(ImageLoader.ShouldYield(Image(CompositeState.Loading), Image(CompositeState.Loading), yieldAfterMs: 0));
+        Assert.True(ForegroundYieldRules.ShouldYield(Image(CompositeState.Loading), Image(CompositeState.Loading), yieldAfterMs: 0));
     }
 
     [Fact]
     public void AnImageOnScreenThatIsNotYetStarted_IsNotWaitedFor()
     {
-        Assert.False(ImageLoader.ShouldYield(Image(CompositeState.Pending), Image(CompositeState.Loading), yieldAfterMs: 0));
+        Assert.False(ForegroundYieldRules.ShouldYield(Image(CompositeState.Pending), Image(CompositeState.Loading), yieldAfterMs: 0));
     }
 
     [Fact]
@@ -48,13 +49,13 @@ public class ForegroundYieldRuleTests : IDisposable
     {
         var onScreen = Image(CompositeState.Loading);
 
-        Assert.False(ImageLoader.ShouldYield(onScreen, onScreen, yieldAfterMs: 0));
+        Assert.False(ForegroundYieldRules.ShouldYield(onScreen, onScreen, yieldAfterMs: 0));
     }
 
     [Fact]
     public void AnOrdinaryLoadStillInsideTheGrace_IsNotWaitedFor()
     {
-        Assert.False(ImageLoader.ShouldYield(Image(CompositeState.Loading), Image(CompositeState.Loading), yieldAfterMs: 60_000));
+        Assert.False(ForegroundYieldRules.ShouldYield(Image(CompositeState.Loading), Image(CompositeState.Loading), yieldAfterMs: 60_000));
     }
 
     [Theory]
@@ -64,12 +65,12 @@ public class ForegroundYieldRuleTests : IDisposable
     [InlineData(CompositeState.Cancelled)]
     public void AnImageOnScreenNoLongerLoading_IsNotWaitedFor(CompositeState state)
     {
-        Assert.False(ImageLoader.ShouldYield(Image(state), Image(CompositeState.Loading), yieldAfterMs: 0));
+        Assert.False(ForegroundYieldRules.ShouldYield(Image(state), Image(CompositeState.Loading), yieldAfterMs: 0));
     }
 
     [Fact]
     public void NothingOnScreen_IsNotWaitedFor()
     {
-        Assert.False(ImageLoader.ShouldYield(null, Image(CompositeState.Loading), yieldAfterMs: 0));
+        Assert.False(ForegroundYieldRules.ShouldYield(null, Image(CompositeState.Loading), yieldAfterMs: 0));
     }
 }

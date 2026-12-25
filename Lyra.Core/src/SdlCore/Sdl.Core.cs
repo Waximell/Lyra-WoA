@@ -1,20 +1,21 @@
-using Lyra.Common.Settings.Enums;
-using Lyra.Common.Settings;
-using Lyra.Common.SystemExtensions;
+using System.Collections.Concurrent;
 using Lyra.Common;
+using Lyra.Common.Settings;
+using Lyra.Common.Settings.Enums;
+using Lyra.Common.SystemExtensions;
 using Lyra.DropStatusProvider;
-using Lyra.FileLoader.Duplicates.Perceptual;
 using Lyra.FileLoader.Duplicates;
-using Lyra.FileLoader.Navigation;
-using Lyra.Imaging.Content;
-using Lyra.Imaging.Decoding.Support;
+using Lyra.FileLoader.Duplicates.Perceptual;
+using Lyra.GUI;
 using Lyra.Imaging;
+using Lyra.Imaging.Content;
+using Lyra.Imaging.Content.Variants;
+using Lyra.Renderer;
 using Lyra.Renderer.Backends;
 using Lyra.Renderer.Display;
-using Lyra.Renderer;
+using Lyra.Session;
 using Lyra.UI.SupportingTypes;
 using SkiaSharp;
-using System.Collections.Concurrent;
 using static SDL3.SDL;
 
 namespace Lyra.SdlCore;
@@ -29,6 +30,7 @@ public partial class SdlCore : IDisposable
 
     private IntPtr _window;
     private SkiaRendererBase _renderer = null!;
+    private UIManager _ui = null!;
     private bool _running = true;
     
     private IDisplayCapabilityService _displays = DisplayCapabilityService.None;
@@ -36,6 +38,7 @@ public partial class SdlCore : IDisposable
     private readonly DropProgressTracker _dropProgressTracker = new();
     private readonly DuplicateScanService _duplicateScanService = new(new ImagingThumbnailSource());
     private readonly ViewState _viewState = new(SettingsManager.UiSettings);
+    private readonly ViewerSession _session = new(new ImageStoreCache());
 
     // -------------------------------------------------------------------------
     //  Frame pacing
@@ -45,6 +48,8 @@ public partial class SdlCore : IDisposable
     private const int MaxFps = 240;
     private const ulong NsPerSecond = 1_000_000_000UL;
     private const ulong TargetFrameNs = NsPerSecond / MaxFps;
+    private const ulong IdleFrameNs = NsPerSecond / 60;
+    
     private ulong _nextFrameDeadlineNs;
 
     // -------------------------------------------------------------------------
@@ -67,9 +72,6 @@ public partial class SdlCore : IDisposable
     private Composite? _composite;
     private float _zoomPercentage = 100f;
     private DisplayMode _displayMode = DisplayMode.Undefined;
-
-    private const int PreloadDepth = 3;
-    private const int CleanupSafeRange = 4;
 
     // -------------------------------------------------------------------------
     //  Cursor
@@ -151,6 +153,8 @@ public partial class SdlCore : IDisposable
         if (!candidates.Any(candidate => TryInitializeRenderer(candidate, w, h, flags, refusals)))
             throw new InvalidOperationException(DescribeRendererFailure(refusals));
 
+        _ui = new UIManager { PointerScale = PointerScaleOf(DimensionHelper.GetDrawableSize(_window)) };
+
         AttachDisplayCapabilities();
         ApplyWindowIcon();
 
@@ -209,8 +213,8 @@ public partial class SdlCore : IDisposable
 
             _renderer = backend switch
             {
-                Backend.Metal => new SkiaMetalRenderer(_window, drawableSize, _dropProgressTracker, _viewState, _duplicateScanService.Progress),
-                Backend.OpenGL => new SkiaOpenGlRenderer(_window, drawableSize, _dropProgressTracker, _viewState, _duplicateScanService.Progress),
+                Backend.Metal => new SkiaMetalRenderer(_window, drawableSize),
+                Backend.OpenGL => new SkiaOpenGlRenderer(_window, drawableSize),
                 _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "No renderer for this backend.")
             };
             
@@ -318,36 +322,59 @@ public partial class SdlCore : IDisposable
     //  Main loop
     // =========================================================================
 
+    private readonly FrameFaults _frameFaults = new();
+
     public void Run()
     {
         while (_running)
         {
-            DrainMainThreadQueue();
-            HandleEvents();
-            _displays.Poll();
-            RecalculateDisplayModeIfNecessary();
-            _renderer.RefreshUI(_composite);
-            _renderer.Render();
-
-            GLSwapWindow(_window);
-
-            // Safety pacing
-            var now = GetTicksNS();
-            if (now < _nextFrameDeadlineNs)
+            try
             {
-                DelayNS(_nextFrameDeadlineNs - now);
-                _nextFrameDeadlineNs += TargetFrameNs;
+                RunFrame();
+                _frameFaults.Succeeded();
             }
-            else
+            catch (Exception ex)
             {
-                // Running late - resync to avoid drift.
-                _nextFrameDeadlineNs = now + TargetFrameNs;
-            }
+                if (!_frameFaults.TrySkip())
+                    throw;
 
-            // Advance cold start countdown
-            if (!_coldStartSafe && --_coldStartFramesPending <= 0)
-                _coldStartSafe = true;
+                Logger.Error($"[Core] A frame failed and was skipped ({_frameFaults.InARow} in a row): {ex}");
+                DelayNS(IdleFrameNs);
+            }
         }
+    }
+
+    private void RunFrame()
+    {
+        DrainMainThreadQueue();
+        HandleEvents();
+        _displays.Poll();
+        RecalculateDisplayModeIfNecessary();
+        _ui.Refresh(CurrentUIState());
+
+        var scene = CurrentScene();
+        UpdateStatusOverlay(scene);
+        var presented = _renderer.Render(scene, _ui);
+
+        GLSwapWindow(_window);
+
+        // Safety pacing
+        var frameNs = presented || !_coldStartSafe ? TargetFrameNs : IdleFrameNs;
+        var now = GetTicksNS();
+        if (now < _nextFrameDeadlineNs)
+        {
+            DelayNS(_nextFrameDeadlineNs - now);
+            _nextFrameDeadlineNs += frameNs;
+        }
+        else
+        {
+            // Running late - resync to avoid drift.
+            _nextFrameDeadlineNs = now + frameNs;
+        }
+
+        // Advance cold start countdown
+        if (!_coldStartSafe && --_coldStartFramesPending <= 0)
+            _coldStartSafe = true;
     }
 
     private void RecalculateDisplayModeIfNecessary()
@@ -357,29 +384,33 @@ public partial class SdlCore : IDisposable
 
         if (!_composite.IsEmpty && _displayMode == DisplayMode.Undefined)
         {
-            _displayMode = DimensionHelper.GetDisplayMode(_window, _composite, _viewState.InitDisplayMode, out _zoomPercentage);
-
-            _renderer.SetDisplayMode(_displayMode);
-            _renderer.SetZoom(_zoomPercentage);
+            _displayMode = ResolveInitialView(out var offset);
 
             _panHelper.UpdateZoom(_zoomPercentage);
-            _panHelper.CurrentOffset = SKPoint.Empty;
+            _panHelper.CurrentOffset = offset;
             _panHelper.Clamp();
-            _renderer.SetOffset(_panHelper.CurrentOffset);
         }
     }
+    
+    private RenderScene CurrentScene() => new(
+        Composite: _running ? _composite : null,
+        HasView: _displayMode != DisplayMode.Undefined,
+        ZoomPercentage: _zoomPercentage,
+        Offset: _panHelper?.CurrentOffset ?? SKPoint.Empty,
+        Background: _viewState.BackgroundMode,
+        Sampling: _viewState.SamplingMode
+    );
 
     private void DrainMainThreadQueue()
     {
         while (_mainThreadQueue.TryDequeue(out var action))
             action();
-
-        if (_coldStartSafe && _deferredUntilWarm.Count > 0)
+        
+        while (_coldStartSafe && _deferredUntilWarm.Count > 0)
         {
-            foreach (var action in _deferredUntilWarm)
-                action();
-            
-            _deferredUntilWarm.Clear();
+            var action = _deferredUntilWarm[0];
+            _deferredUntilWarm.RemoveAt(0);
+            action();
         }
     }
 
@@ -417,10 +448,7 @@ public partial class SdlCore : IDisposable
 
     private void LoadImage(NavigationDirection direction = NavigationDirection.None)
     {
-        PurgeNotExistingFiles(direction);
-
-        var keepPaths = DirectoryNavigator.GetRange(CleanupSafeRange);
-        ImageStore.Cleanup(keepPaths);
+        CaptureLockedView();
 
         // Detach from the outgoing composite before it's replaced.
         if (_composite is not null)
@@ -428,39 +456,47 @@ public partial class SdlCore : IDisposable
 
         _refitForVariant = -1;
 
-        var currentPath = DirectoryNavigator.GetCurrent();
-        if (currentPath == null)
+        _composite = _session.OpenCurrent(direction);
+        if (_composite is null)
         {
-            _composite = null;
             _panHelper = null;
-        }
-        else
-        {
-            _composite = ImageStore.GetImage(currentPath);
-            _composite.ProgressChanged += OnCompositeProgress;
-
-            var preloadPaths = DirectoryNavigator.GetRange(PreloadDepth);
-            ImageStore.Preload(preloadPaths);
-            _displayMode = DimensionHelper.GetDisplayMode(_window, _composite, _viewState.InitDisplayMode, out _zoomPercentage);
-            _panHelper = new PanHelper(_window, _composite, _zoomPercentage);
+            return;
         }
 
-        _renderer.SetComposite(_composite);
-        _renderer.SetOffset(SKPoint.Empty);
-        _renderer.SetDisplayMode(_displayMode);
-        _renderer.SetZoom(_zoomPercentage);
+        _composite.ProgressChanged += OnCompositeProgress;
+        _displayMode = ResolveInitialView(out var offset);
+        _panHelper = new PanHelper(_window, _composite, _zoomPercentage) { CurrentOffset = offset };
+        _panHelper.Clamp();
     }
 
-    private void PurgeNotExistingFiles(NavigationDirection direction = NavigationDirection.None)
-    {
-        while (DirectoryNavigator.GetCurrent() is { } candidate && !ImageStore.IsLoading(candidate) && !File.Exists(candidate))
-        {
-            DirectoryNavigator.Purge(candidate);
-            ImageStore.Purge(candidate);
+    private readonly ViewLock _viewLock = new();
 
-            if (direction == NavigationDirection.Backward && DirectoryNavigator.HasPrevious())
-                DirectoryNavigator.MoveToPrevious();
+    private void CaptureLockedView()
+    {
+        var hasView = _composite is { IsEmpty: false } && _panHelper is not null && _displayMode != DisplayMode.Undefined;
+        _viewLock.Capture(_viewState.ViewLocked, hasView ? new ViewLock.View(_zoomPercentage, _panHelper!.CurrentOffset) : null);
+    }
+
+    private DisplayMode ResolveInitialView(out SKPoint offset)
+    {
+        offset = SKPoint.Empty;
+
+        if (_viewLock.Inherit(_viewState.ViewLocked) is { } locked && _composite is { IsEmpty: false } composite)
+        {
+            _zoomPercentage = locked.Zoom;
+            offset = locked.Offset;
+
+            var fitZoom = DimensionHelper.GetZoomToFitScreen(_window, composite.LogicalWidth, composite.LogicalHeight);
+            return DimensionHelper.GetLockedDisplayMode(locked.Zoom, fitZoom);
         }
+
+        return DimensionHelper.GetDisplayMode(_window, _composite, _viewState.InitDisplayMode, out _zoomPercentage);
+    }
+
+    private void OnInitDisplayModeChanged(InitDisplayMode mode)
+    {
+        if (mode != InitDisplayMode.Locked)
+            _viewLock.Release();
     }
 
     // =========================================================================
@@ -469,7 +505,7 @@ public partial class SdlCore : IDisposable
 
     private void SetupCursorCallback()
     {
-        _renderer.UIManager.SetCursorCallback(cursor =>
+        _ui.SetCursorCallback(cursor =>
         {
             var sdlCursor = cursor switch
             {
@@ -491,7 +527,7 @@ public partial class SdlCore : IDisposable
 
     private void SetupUICallbacks()
     {
-        var events = _renderer.UIManager.Events;
+        var events = _ui.Events;
 
         // User-driven UI events (menu clicks, tree picks, dropdown changes)
         events.OpenFileRequested += OnOpenFileRequested;
@@ -499,6 +535,10 @@ public partial class SdlCore : IDisposable
         events.QuitRequested += ExitApplication;
         events.AboutRequested += OnAboutRequested;
         events.FullscreenRequested += ToggleFullscreen;
+        events.InfoToggleRequested += ToggleInfo;
+        events.SidebarToggleRequested += ToggleSidebar;
+        events.HelpToggleRequested += ToggleHelp;
+        events.ViewLockToggleRequested += ToggleViewLock;
         events.FindDuplicatesRequested += OnFindDuplicatesRequested;
         events.DuplicatesGoBackRequested += OnDuplicatesGoBack;
         events.DuplicatesExactOnlyChanged += OnDuplicatesExactOnlyChanged;
@@ -507,17 +547,17 @@ public partial class SdlCore : IDisposable
         events.VariantSelected += OnVariantSelected;
 
         // On-screen chevrons are the mouse equivalent of the arrow keys.
-        _renderer.UIManager.PreviousImageRequested += PreviousImage;
-        _renderer.UIManager.NextImageRequested += NextImage;
-        _renderer.UIManager.FirstImageRequested += FirstImage;
-        _renderer.UIManager.LastImageRequested += LastImage;
-        _renderer.UIManager.InfoToggleRequested += ToggleInfo;
-        _renderer.UIManager.SidebarToggleRequested += ToggleSidebar;
-        _renderer.UIManager.FullscreenToggleRequested += ToggleFullscreen;
-        _renderer.UIManager.ZoomInRequested += ZoomIn;
-        _renderer.UIManager.ZoomOutRequested += ZoomOut;
-        _renderer.UIManager.ZoomToggleRequested += ToggleDisplayMode;
-        _renderer.UIManager.UiToggleRequested += ToggleUi;
+        _ui.PreviousImageRequested += PreviousImage;
+        _ui.NextImageRequested += NextImage;
+        _ui.FirstImageRequested += FirstImage;
+        _ui.LastImageRequested += LastImage;
+        _ui.InfoToggleRequested += ToggleInfo;
+        _ui.SidebarToggleRequested += ToggleSidebar;
+        _ui.FullscreenToggleRequested += ToggleFullscreen;
+        _ui.ZoomInRequested += ZoomIn;
+        _ui.ZoomOutRequested += ZoomOut;
+        _ui.ZoomToggleRequested += ToggleDisplayMode;
+        _ui.UiToggleRequested += ToggleUi;
 
         _duplicateScanService.Completed += OnDuplicateScanCompleted;
         _duplicateScanService.Aborted += OnDuplicateScanAborted;
@@ -532,54 +572,75 @@ public partial class SdlCore : IDisposable
         // ViewState changes auto-sync the dropdowns. UIManager.Set* is
         // documented as not re-firing, and ViewState's equality guard
         // is a second line of defense against feedback loops.
-        _viewState.BackgroundModeChanged += _renderer.UIManager.SetBackgroundMode;
-        _viewState.SamplingModeChanged += _renderer.UIManager.SetSamplingMode;
-        _viewState.ToneMapModeChanged += _renderer.UIManager.SetToneMapMode;
+        _viewState.BackgroundModeChanged += _ui.SetBackgroundMode;
+        _viewState.SamplingModeChanged += _ui.SetSamplingMode;
+        _viewState.ToneMapModeChanged += _ui.SetToneMapMode;
         _viewState.ToneMapModeChanged += OnToneMapModeChanged;
-        _viewState.ExposureStopsChanged += _renderer.UIManager.SetExposureStops;
+        _viewState.ExposureStopsChanged += _ui.SetExposureStops;
         _viewState.ExposureStopsChanged += OnExposureStopsChanged;
-        _viewState.InitDisplayModeChanged += _renderer.UIManager.SetInitDisplayMode;
+        _viewState.InitDisplayModeChanged += _ui.SetInitDisplayMode;
+        _viewState.InitDisplayModeChanged += OnInitDisplayModeChanged;
     }
 
     private void OnCompositeProgress(Composite c)
     {
         DispatchToMain(() =>
         {
-            if (_refitForVariant >= 0 && ReferenceEquals(c, _composite) && c.Content is VariantRasterContent { IsWaiting: false } variants)
+            if (_refitForVariant >= 0 && ReferenceEquals(c, _composite) && c.Content is VariantContainer { IsWaiting: false } variants)
             {
                 var arrived = variants.ShownIndex == _refitForVariant;
                 _refitForVariant = -1;
 
                 if (arrived)
-                    FitToShownVariant();
+                    KeepViewAcrossVariants();
             }
 
-            _renderer.UIManager.RefreshCurrent();
+            _ui.RefreshCurrent();
         });
     }
 
-    /// <summary>The page still decoding after it was selected, so its arrival refits the view; -1 when none.</summary>
+    /// <summary>The variant still decoding after it was selected, so its arrival re-checks the view; -1 when none.</summary>
     private int _refitForVariant = -1;
 
     private void OnToneMapModeChanged(ToneMapMode mode)
     {
         HdrDecodeSettings.ToneMapMode = mode;
-        _renderer.UIManager.Invalidate();
+        _ui.Invalidate();
     }
 
     private void OnExposureStopsChanged(int stops)
     {
         HdrDecodeSettings.ExposureStops = stops;
-        _renderer.UIManager.Invalidate();
+        _ui.Invalidate();
     }
 
     private void OnVariantSelected(int index)
     {
-        if (_composite?.Content is not VariantRasterContent variants || !variants.Select(index))
+        if (_composite?.Content is not VariantContainer variants || !variants.Select(index))
             return;
 
         _refitForVariant = variants.IsWaiting ? index : -1;
-        FitToShownVariant();
+        KeepViewAcrossVariants();
+    }
+    
+    private void KeepViewAcrossVariants()
+    {
+        if (_composite is null)
+            return;
+
+        if (_panHelper is null || _displayMode == DisplayMode.Undefined)
+        {
+            FitToShownVariant();
+            return;
+        }
+
+        if (_displayMode == DisplayMode.FitToScreen)
+            UpdateFitToScreen();
+
+        _panHelper.UpdateZoom(_zoomPercentage);
+        _panHelper.Clamp();
+
+        _ui.RefreshCurrent();
     }
 
     private void FitToShownVariant()
@@ -590,12 +651,7 @@ public partial class SdlCore : IDisposable
         _displayMode = DimensionHelper.GetDisplayMode(_window, _composite, _viewState.InitDisplayMode, out _zoomPercentage);
         _panHelper = new PanHelper(_window, _composite, _zoomPercentage);
 
-        _renderer.SetComposite(_composite);
-        _renderer.SetOffset(SKPoint.Empty);
-        _renderer.SetDisplayMode(_displayMode);
-        _renderer.SetZoom(_zoomPercentage);
-
-        _renderer.UIManager.RefreshCurrent();
+        _ui.RefreshCurrent();
     }
 
     private void OnAboutRequested()
@@ -603,16 +659,16 @@ public partial class SdlCore : IDisposable
         if (OperatingSystem.IsMacOS())
             SystemUtils.MacAboutPanel.Show();
         else
-            _renderer.UIManager.ShowAboutModal();
+            _ui.ShowAboutModal();
     }
 
     private void OnDirectoryPicked(string absoluteDir)
     {
-        var currentDir = DirectoryNavigator.GetCurrentDirectory();
+        var currentDir = _session.Navigator.GetCurrentDirectory();
         if (string.Equals(currentDir, absoluteDir, StringComparison.Ordinal))
             return; // already in this directory
 
-        if (DirectoryNavigator.MoveToFirstInDirectory(absoluteDir))
+        if (_session.Navigator.MoveToFirstInDirectory(absoluteDir))
             LoadImage();
     }
 
@@ -624,9 +680,7 @@ public partial class SdlCore : IDisposable
     {
         Logger.Info("[Core] Exiting application...");
         _running = false;
-        _renderer.MarkClosing();
         _duplicateScanService.Shutdown();
-        _renderer.SetComposite(null);
     }
 
     public void Dispose()
@@ -638,6 +692,7 @@ public partial class SdlCore : IDisposable
 
         SettingsManager.SaveUiSettings(_viewState.Export());
 
+        _ui.Dispose();
         _renderer.Dispose();
         ImageStore.SaveAndDispose();
         _composite?.Dispose();

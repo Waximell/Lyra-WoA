@@ -16,11 +16,14 @@
 - [Key Features](#key-features)
 - [Technical Details](#technical-details)
     - [Technical Documentation](docs/technical.md) - decoding, color, HDR, PSD and texture internals
+    - [Loading Pipeline](docs/loading-pipeline.md) - preloading, promotion, foreground yield, cache budget and eviction
 - [Supported Image Formats](#supported-image-formats)
     - [Common Raster Formats (Essential)](#common-raster-formats-essential)
     - [Modern / Web-Friendly Formats](#modern--web-friendly-formats)
     - [High Dynamic Range Formats](#high-dynamic-range-formats)
+    - [Camera Raw](#camera-raw)
     - [GPU Formats](#gpu-formats)
+    - [3D Model Textures](#3d-model-textures)
     - [Document / Vector Formats](#document--vector-formats)
     - [Minor Formats](#minor-formats)
 - [Keyboard Shortcuts & Controls](#keyboard-shortcuts--controls)
@@ -93,10 +96,11 @@ cannot be parallelised, so performance over a NAS or remote share will always be
 - EDR output on macOS - highlights drawn above SDR white on a display with headroom
 - PSD / PSB streaming and tiled decoding
 - TIFF in depth - BigTIFF, multi-page documents, 1 to 64-bit samples, signed, unsigned or float
-- EXIF metadata
+- Metadata - EXIF and GPS, XMP, IPTC and the ICC profile
 - PSD layer hierarchy
-- File structure inspector (PSD / PSB, TIFF, DDS / KTX / KTX2)
-- Variant picker for files carrying several renditions - the sizes inside an `.icns` / `.ico`, the pages of a TIFF
+- File structure inspector (PSD / PSB, TIFF, camera raw, DDS / KTX / KTX2)
+- Variant picker for files carrying several renditions
+- 3D model textures - glTF, GLB and FBX materials as contact sheets
 
 ---
 
@@ -105,7 +109,7 @@ cannot be parallelised, so performance over a NAS or remote share will always be
 Lyra is built on .NET 9 with SDL3 for windowing and input, and SkiaSharp for hardware-accelerated rendering via OpenGL
 or Metal. It is not an Electron app - there is no embedded browser, no web runtime, and no hidden resource overhead
 (and definitely no AI client). Decoding is split between **Lyra.ManagedCodecs**, a pure-managed codec library, and
-lightweight native interop wrappers for EXR, JPEG 2000, JPEG XL and TIFF.
+lightweight native interop wrappers for EXR, JPEG 2000, JPEG XL, TIFF and camera raw.
 
 **See [Technical Documentation](docs/technical.md)** for the full detail:
 
@@ -114,35 +118,41 @@ lightweight native interop wrappers for EXR, JPEG 2000, JPEG XL and TIFF.
 - [HDR / EDR](docs/technical.md#hdr--edr) - scene-referred light, tone mapping curves, EDR output
 - [PSD / PSB Decoding Model](docs/technical.md#psd--psb-decoding-model) - color modes, PSB, ICC, layer hierarchy
 - [DDS & KTX Texture Decoding Model](docs/technical.md#dds--ktx-texture-decoding-model) - formats, containers, inspector
+- [Camera Raw](docs/technical.md#camera-raw) - previews, develop, exposure, DNG rendering
+- [3D Model Textures](docs/technical.md#3d-model-textures) - texture graph, linked-file search, contact sheets
 
 ---
 
 ## Supported Image Formats
 
+> _Note:_ Animated images are not played back. Each frame is selectable from the sidebar's **FRAMES** section.
+
 ### Common Raster Formats (Essential)
 
 | Format      | Description                                      | Extensions                    | Notes                                                         |
 |-------------|--------------------------------------------------|-------------------------------|---------------------------------------------------------------|
-| PNG         | Lossless raster image format with optional alpha | `.png`                        |                                                               |
+| PNG         | Lossless raster image format with optional alpha | `.png`                        | Animated PNG (APNG) is supported.                             |
 | JPEG / JFIF | Lossy raster image format (JPEG family)          | `.jpg` `.jpeg` `.jif` `.jfif` |                                                               |
 | TIFF        | High-precision raster image container            | `.tif` `.tiff`                | See [Technical Details](docs/technical.md#technical-details). |
 | Targa       | Raster image format with optional alpha          | `.tga`                        |                                                               |
 | BMP         | Uncompressed bitmap image format                 | `.bmp`                        |                                                               |
+| GIF         | Palette image format, still or animated          | `.gif`                        | Animated GIF is supported.                                    |
 
 ### Modern / Web-Friendly Formats
 
-| Format      | Description                                         | Extensions      | Notes                                                                                                                                                                                |
-|-------------|-----------------------------------------------------|-----------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| AVIF        | High-efficiency image format based on AV1           | `.avif`         |                                                                                                                                                                                      |
-| HEIF / HEIC | High-efficiency image container format (HEVC-based) | `.heif` `.heic` |                                                                                                                                                                                      |
-| JPEG XL     | JPEG XL Image Coding System                         | `.jxl`          | Lyra displays static JPEG XL images. Animated JXL is decoded to its first frame only (same policy as JPEG 2000). HDR (floating-point) JXL gets the full [HDR / EDR](docs/technical.md#hdr--edr) path. |
-| WebP        | Compressed raster image format with optional alpha  | `.webp`         |                                                                                                                                                                                      |
+| Format      | Description                                         | Extensions      | Notes                                                                                                               |
+|-------------|-----------------------------------------------------|-----------------|---------------------------------------------------------------------------------------------------------------------|
+| AVIF        | High-efficiency image format based on AV1           | `.avif`         | Animated AVIF (image sequences) is supported.                                                                       |
+| HEIF / HEIC | High-efficiency image container format (HEVC-based) | `.heif` `.heic` | Animated HEIF / HEIC (image sequences) is supported.                                                                |
+| JPEG XL     | JPEG XL Image Coding System                         | `.jxl`          | Animated JPEG XL is supported. HDR (floating-point) JXL gets the full [HDR / EDR](docs/technical.md#hdr--edr) path. |
+| WebP        | Compressed raster image format with optional alpha  | `.webp`         | Animated WebP is supported.                                                                                         |
+| QOI         | Quite OK Image: fast lossless RGB / RGBA            | `.qoi`          |                                                                                                                     |
 
 ### Document / Vector Formats
 
-| Format    | Description              | Extensions    | Notes                                        |
-|-----------|--------------------------|---------------|----------------------------------------------|
-| SVG       | Scalable Vector Graphics | `.svg`        |                                              |
+| Format    | Description              | Extensions    | Notes                                                                     |
+|-----------|--------------------------|---------------|---------------------------------------------------------------------------|
+| SVG       | Scalable Vector Graphics | `.svg`        |                                                                           |
 | Photoshop | Adobe Photoshop document | `.psd` `.psb` | See [PSD / PSB Decoding Model](docs/technical.md#psd--psb-decoding-model) |
 
 ### High Dynamic Range Formats
@@ -150,22 +160,47 @@ lightweight native interop wrappers for EXR, JPEG 2000, JPEG XL and TIFF.
 | Format       | Description                                     | Extensions | Notes                                        |
 |--------------|-------------------------------------------------|------------|----------------------------------------------|
 | OpenEXR      | High-dynamic range, multi-channel raster format | `.exr`     |                                              |
-| Radiance HDR | High-dynamic range RGBE format                  | `.hdr`     | See [HDR / EDR](docs/technical.md#hdr--edr). |
+| Radiance HDR | High-dynamic range RGBE / XYZE format           | `.hdr`     | See [HDR / EDR](docs/technical.md#hdr--edr). |
+
+### Camera Raw
+
+See [Camera Raw](docs/technical.md#camera-raw) for the details.
+
+| Maker               | Extensions           | Notes                                                                                                                                                                                           |
+|---------------------|----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Adobe DNG           | `.dng`               | Adobe's open raw format, used by Leica, Pentax, Hasselblad, many phones and raw converters. If the file brings its own tone curve and local tone mapping, as Apple ProRAW does, Lyra uses them. |
+| Canon               | `.cr3` `.cr2` `.crw` | CR3 (2018 on, ISO media container), CR2 (TIFF-based) and the early CRW.                                                                                                                         |
+| Nikon               | `.nef` `.nrw`        | NRW is the Coolpix variant.                                                                                                                                                                     |
+| Sony                | `.arw` `.srf` `.sr2` | ARW includes lossless compressed raws.                                                                                                                                                          |
+| Fujifilm            | `.raf`               | Bayer and X-Trans sensors.                                                                                                                                                                      |
+| Panasonic / Leica   | `.rw2` `.rwl`        | RWL is Leica's name for the same format.                                                                                                                                                        |
+| Olympus / OM System | `.orf`               |                                                                                                                                                                                                 |
+| Pentax / Ricoh      | `.pef`               | Newer bodies can also write DNG.                                                                                                                                                                |
+| Samsung             | `.srw`               |                                                                                                                                                                                                 |
+| Hasselblad          | `.3fr` `.fff`        |                                                                                                                                                                                                 |
+| Phase One           | `.iiq`               |                                                                                                                                                                                                 |
+| Leaf                | `.mos`               |                                                                                                                                                                                                 |
+| Mamiya              | `.mef`               |                                                                                                                                                                                                 |
+| Kodak               | `.kdc` `.dcr`        |                                                                                                                                                                                                 |
+| Konica Minolta      | `.mrw`               |                                                                                                                                                                                                 |
+| Epson               | `.erf`               |                                                                                                                                                                                                 |
+
+> _Note:_ The generic `.raw` extension is deliberately not claimed.
 
 ### GPU Formats
 
-| Format | Description                   | Extensions     | Notes                                                |
-|--------|-------------------------------|----------------|------------------------------------------------------|
-| DDS    | DirectDraw Surface            | `.dds`         | See [DDS & KTX Texture Decoding Model](docs/technical.md#dds--ktx-texture-decoding-model) |
-| KTX    | Khronos GPU texture container | `.ktx` `.ktx2` | KTX 1.x and KTX 2.0; see [the texture decoding model](docs/technical.md#dds--ktx-texture-decoding-model)               |
+| Format | Description                   | Extensions     | Notes                                                                                                    |
+|--------|-------------------------------|----------------|----------------------------------------------------------------------------------------------------------|
+| DDS    | DirectDraw Surface            | `.dds`         | See [DDS & KTX Texture Decoding Model](docs/technical.md#dds--ktx-texture-decoding-model)                |
+| KTX    | Khronos GPU texture container | `.ktx` `.ktx2` | KTX 1.x and KTX 2.0; see [the texture decoding model](docs/technical.md#dds--ktx-texture-decoding-model) |
 
 ### Minor Formats
 
-| Format    | Description                 | Extensions                              | Notes                                                                                                                                                                 |
-|-----------|-----------------------------|-----------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| ICO       | Icon container format       | `.ico`                                  | Every entry in the container is decoded and selectable from the sidebar's **VARIANTS** section. Reads PNG and BMP (DIB) entries with their masks.                  |
-| ICNS      | Apple icon container format | `.icns`                                 | Every size in the container is decoded and selectable from the sidebar's **VARIANTS** section. Reads PNG, JPEG 2000, ARGB and the legacy RLE24 plates with their masks. |
-| JPEG 2000 | Wavelet-based image format  | `.jp2` `.jpg2`<br/>`.j2k` `.j2c` `.jpc` | Lyra supports single-image JPEG 2000 files. Multi-image, animated, or compound JPEG 2000 formats (JPX, JPM, MJ2, JPIP) are intentionally NOT supported.               |
+| Format    | Description                 | Extensions                                            | Notes                                                                                                                                                                                                     |
+|-----------|-----------------------------|-------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| ICO       | Icon container format       | `.ico`                                                | Every entry in the container is decoded and selectable from the sidebar's **VARIANTS** section. Reads PNG and BMP (DIB) entries with their masks.                                                         |
+| ICNS      | Apple icon container format | `.icns`                                               | Every size in the container is decoded and selectable from the sidebar's **VARIANTS** section. Reads PNG, JPEG 2000, ARGB and the legacy RLE24 plates with their masks.                                   |
+| JPEG 2000 | Wavelet-based image format  | `.jp2` `.jpg2` `.jph`<br/>`.j2k` `.j2c` `.jpc` `.jhc` | Lyra supports single-image JPEG 2000 files, including High-Throughput JPEG 2000 (`.jph`, `.jhc`). Multi-image, animated, or compound JPEG 2000 formats (JPX, JPM, MJ2, JPIP) are currently not supported. |
 
 ---
 ## Keyboard Shortcuts & Controls
@@ -177,7 +212,10 @@ lightweight native interop wrappers for EXR, JPEG 2000, JPEG XL and TIFF.
 | `+` `-`               | Zoom in / Zoom out                                |
 | `Mouse Wheel`         | Zoom at cursor position                           |
 | `Middle Mouse Button` | Customizable (see `app-settings.toml`)            |
+| `Right Mouse Button`  | Context menu                                      |
 | `0`                   | Toggle **Fit to Screen** / **Original Size**      |
+| `L`                   | Lock zoom & pan across images                     |
+| `[` `]`               | Previous / Next variant (page, frame, size, texture) |
 | `S`                   | Toggle sampling mode                              |
 | `F`                   | Toggle fullscreen                                 |
 | `B`                   | Toggle background mode                            |
@@ -220,38 +258,41 @@ lightweight native interop wrappers for EXR, JPEG 2000, JPEG XL and TIFF.
 
 ## Dependencies
 
-| Library           | Purpose                                                                                    | License      | Repository                                                        |
-|-------------------|--------------------------------------------------------------------------------------------|--------------|-------------------------------------------------------------------|
-| SDL3-CS           | Core graphics, input, and windowing                                                        | zlib         | [github](https://github.com/edwardgushchin/SDL3-CS)               |
-| SkiaSharp         | Hardware-accelerated 2D rendering                                                          | BSD-3-Clause | [github](https://github.com/mono/SkiaSharp)                       |
-| Svg.Skia          | SVG parsing and rendering                                                                  | MIT          | [github](https://github.com/wieslawsoltes/Svg.Skia)               |
-| LibHeifSharp      | HEIF / HEIC image decoding                                                                 | LGPL-3.0     | [github](https://github.com/0xC0000054/libheif-sharp)             |
-| OpenEXR           | High-dynamic-range OpenEXR (.exr) decoding                                                 | BSD-3-Clause | [github](https://github.com/AcademySoftwareFoundation/openexr)    |
-| OpenJPEG          | JPEG 2000 still-image decoding                                                             | BSD-2-Clause | [github](https://github.com/uclouvain/openjpeg)                   |
-| libjxl            | JPEG XL decoding (native wrapper)                                                          | BSD-3-Clause | [github](https://github.com/libjxl/libjxl)                        |
-| libtiff           | TIFF decoding                                                                              | BSD-like     | [gitlab](https://gitlab.com/libtiff/libtiff)                      |
-| Basis Universal   | KTX2 ETC1S / UASTC transcoding (native wrapper)                                            | Apache-2.0   | [github](https://github.com/BinomialLLC/basis_universal)          |
-| ZstdSharp.Port    | Zstandard decompression for KTX2 supercompression                                          | MIT          | [github](https://github.com/oleg-st/ZstdSharp)                    |
-| Unicolour         | Color space conversions & perceptual color math (transitive, via the in-house PSD decoder) | MIT          | [github](https://github.com/waacton/Unicolour)                    |
-| MetadataExtractor | EXIF metadata extraction                                                                   | Apache-2.0   | [github](https://github.com/drewnoakes/metadata-extractor-dotnet) |
-| Tomlyn            | TOML parsing for configuration files                                                       | BSD-2-Clause | [github](https://github.com/xoofx/Tomlyn)                         |
-| System.IO.Hashing | Fast non-cryptographic hashing (duplicate detection)                                       | MIT          | [github](https://github.com/dotnet/runtime)                       |
+| Library           | Purpose                                                                                    | License              | Repository                                                        |
+|-------------------|--------------------------------------------------------------------------------------------|----------------------|-------------------------------------------------------------------|
+| SDL3-CS           | Core graphics, input, and windowing                                                        | zlib                 | [github](https://github.com/edwardgushchin/SDL3-CS)               |
+| SkiaSharp         | Hardware-accelerated 2D rendering                                                          | MIT                  | [github](https://github.com/mono/SkiaSharp)                       |
+| Svg.Skia          | SVG parsing and rendering                                                                  | MIT                  | [github](https://github.com/wieslawsoltes/Svg.Skia)               |
+| libheif           | HEIF / HEIC / AVIF decoding, stills and image sequences (direct interop)                   | LGPL-3.0             | [github](https://github.com/strukturag/libheif)                   |
+| OpenEXR           | High-dynamic-range OpenEXR (.exr) decoding                                                 | BSD-3-Clause         | [github](https://github.com/AcademySoftwareFoundation/openexr)    |
+| OpenJPEG          | JPEG 2000 still-image decoding                                                             | BSD-2-Clause         | [github](https://github.com/uclouvain/openjpeg)                   |
+| LibRaw            | Camera raw decoding (native wrapper)                                                       | LGPL-2.1 or CDDL-1.0 | [libraw.org](https://www.libraw.org/)                             |
+| libjxl            | JPEG XL decoding (native wrapper)                                                          | BSD-3-Clause         | [github](https://github.com/libjxl/libjxl)                        |
+| libtiff           | TIFF decoding                                                                              | BSD-like             | [gitlab](https://gitlab.com/libtiff/libtiff)                      |
+| Basis Universal   | KTX2 ETC1S / UASTC transcoding (native wrapper)                                            | Apache-2.0           | [github](https://github.com/BinomialLLC/basis_universal)          |
+| ZstdSharp.Port    | Zstandard decompression for KTX2 supercompression                                          | MIT                  | [github](https://github.com/oleg-st/ZstdSharp)                    |
+| Unicolour         | Color space conversions & perceptual color math (transitive, via the in-house PSD decoder) | MIT                  | [github](https://github.com/waacton/Unicolour)                    |
+| Tomlyn            | TOML parsing for configuration files                                                       | BSD-2-Clause         | [github](https://github.com/xoofx/Tomlyn)                         |
+| System.IO.Hashing | Fast non-cryptographic hashing (duplicate detection)                                       | MIT                  | [github](https://github.com/dotnet/runtime)                       |
+
+Copyright notices and license texts for everything Lyra redistributes, including the components these libraries pull
+in, are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) and ship inside every package.
 
 ---
 
 ## Native Libraries & Bundling
 
-A handful of formats are decoded through native libraries (libheif, OpenJPEG, libjxl, OpenEXR, libtiff, plus the Basis
-Universal transcoder). How those libraries are delivered depends on the platform:
+A handful of formats are decoded through native libraries (libheif, OpenJPEG, libjxl, LibRaw, OpenEXR, libtiff, plus the
+Basis Universal transcoder). How those libraries are delivered depends on the platform:
 
 - **macOS** - expected from the package manager (Homebrew).
-- **Linux** - resolved as APT dependencies of the `.deb`, except for **libjxl**, which is vendored inside the
-  package for now. This is a temporary measure until JPEG XL support is more widely available across Ubuntu releases; it
-  will be dropped in favor of the system package once that lands.
+- **Linux** - resolved as APT dependencies of the `.deb`, with two exceptions shipped inside the package: **libjxl**,
+  vendored until JPEG XL support is more widely available across Ubuntu releases, and **LibRaw**, built by Lyra at one
+  pinned version, because distributions ship different LibRaw versions that one build cannot load.
 - **Linux (Flatpak)** - self-contained: the libraries come from the Freedesktop runtime or are built into the Flatpak,
   so nothing needs to be installed on the host.
 - **Windows** - bundled with the application. The wrapper DLLs are self-contained and ship inside the distribution, so no
-  separate installation is required.
+  separate installation is required. LibRaw and libheif ship beside them as their own DLLs.
 
 ---
 
@@ -312,7 +353,7 @@ Prefer not to add a repository? Download `lyra-viewer_<version>_amd64.deb` from 
 directly (`apt` resolves the system dependencies):
 
 ```sh
-sudo apt install ./lyra-viewer_0.6.0_amd64.deb
+sudo apt install ./lyra-viewer_0.7.0_amd64.deb
 ```
 
 ### Linux (Flatpak)
@@ -370,16 +411,16 @@ settings, unless you copy the `lyra-viewer/` folders across.
 
 ### Data
 
-| File                  | Description                                                            |
-|-----------------------|------------------------------------------------------------------------|
-| `log.txt`             | Application log output                                                 |
-| `log.previous.txt`    | Log of the previous run                                                |
-| `load-time-data.toml` | Recorded decode times per format, used to estimate loading progress    |
+| File                  | Description                                                         |
+|-----------------------|---------------------------------------------------------------------|
+| `log.txt`             | Application log output                                              |
+| `log.previous.txt`    | Log of the previous run                                             |
+| `load-time-data.toml` | Recorded decode times per format, used to estimate loading progress |
 
 ### Cache
 
-| Path       | Description                                                                                                                                  |
-|------------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| Path       | Description                                                                                                                                                                                                |
+|------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `scratch/` | Temporary local copies of very large files read from slow or network storage. Can briefly hold multi-GB files; each is deleted after decoding, and leftovers from a crashed run are removed on next start. |
 
 If any configuration file is missing or malformed, Lyra falls back to built-in defaults and recreates the file on next save.

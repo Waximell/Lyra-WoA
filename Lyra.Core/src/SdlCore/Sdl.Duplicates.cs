@@ -1,9 +1,10 @@
-using Lyra.FileLoader.Navigation;
+using Lyra.FileLoader.Duplicates;
+using Lyra.GUI;
 
 namespace Lyra.SdlCore;
 
-// Duplicates UI orchestration: the scan itself lives in DuplicateScanService (SDL-free);
-// this partial only switches duplicates mode, refreshes the view, and reflects section state.
+// Duplicates UI orchestration: the scan itself lives in DuplicateScanService (SDL-free) and works
+// on a copy; its result is applied here, on the main thread, the only thread that touches the store.
 public partial class SdlCore
 {
     private void OnDuplicatesExactOnlyChanged(bool exactOnly) => _duplicateScanService.ExactOnly = exactOnly;
@@ -12,48 +13,45 @@ public partial class SdlCore
 
     private void OnFindDuplicatesRequested()
     {
-        // "New Search"/"Regroup": leave duplicates mode and restore the full collection before rescanning.
-        var wasInDuplicatesMode = DirectoryNavigator.IsDuplicatesMode;
-        if (wasInDuplicatesMode)
-        {
-            DirectoryNavigator.ExitDuplicatesMode();
-            LoadImage();
-        }
+        // "New Search"/"Regroup": scan the full collection, never the subset.
+        if (CurrentViewMode() == ViewMode.Duplicates)
+            TryLeaveViewMode();
 
-        _renderer.UIManager.SetDuplicatesState(inDuplicatesMode: wasInDuplicatesMode, noDuplicatesFound: false);
-        _duplicateScanService.Start();
+        _ui.SetNoDuplicatesFound(false);
+
+        var store = _session.Navigator.Store;
+        _duplicateScanService.Start(store.Records, store.Generation);
     }
 
     private void OnDuplicatesGoBack()
     {
-        if (!DirectoryNavigator.IsDuplicatesMode)
-            return;
-
-        DirectoryNavigator.ExitDuplicatesMode();
-        LoadImage();
-        _renderer.UIManager.SetDuplicatesState(inDuplicatesMode: false, noDuplicatesFound: false);
+        if (CurrentViewMode() == ViewMode.Duplicates)
+            TryLeaveViewMode();
     }
 
-    /// <summary>Scan aborted (raised on the scan thread) - drop back to the pre-scan state.</summary>
-    private void OnDuplicateScanAborted()
-    {
-        DispatchToMain(() => _renderer.UIManager.SetDuplicatesState(inDuplicatesMode: false, noDuplicatesFound: false));
-    }
-
-    /// <summary>Scan finished (raised on the scan thread) - apply the result on the main thread.</summary>
-    private void OnDuplicateScanCompleted(int groupCount)
+    /// <summary>Scan aborted (raised on the scan thread) - keep what it learned, drop back to the pre-scan state.</summary>
+    private void OnDuplicateScanAborted(DuplicateScanResult result)
     {
         DispatchToMain(() =>
         {
-            if (groupCount > 0 && DirectoryNavigator.EnterDuplicatesMode())
+            _session.ApplyScan(result, finished: false);
+            _ui.SetNoDuplicatesFound(false);
+        });
+    }
+
+    /// <summary>Scan finished (raised on the scan thread) - apply the result on the main thread.</summary>
+    private void OnDuplicateScanCompleted(DuplicateScanResult result)
+    {
+        DispatchToMain(() =>
+        {
+            if (!_session.ApplyScan(result, finished: true))
             {
-                LoadImage();
-                _renderer.UIManager.SetDuplicatesState(inDuplicatesMode: true, noDuplicatesFound: false);
+                _ui.SetNoDuplicatesFound(false);
+                return;
             }
-            else
-            {
-                _renderer.UIManager.SetDuplicatesState(inDuplicatesMode: false, noDuplicatesFound: true);
-            }
+
+            var entered = result.GroupCount > 0 && TryEnterDuplicatesView();
+            _ui.SetNoDuplicatesFound(!entered);
         });
     }
 }

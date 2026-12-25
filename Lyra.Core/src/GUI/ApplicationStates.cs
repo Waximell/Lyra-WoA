@@ -1,0 +1,46 @@
+using Lyra.DuplicateStatusProvider;
+using Lyra.FileLoader.Enumeration;
+using Lyra.Renderer.Display;
+using Lyra.SdlCore;
+
+namespace Lyra.GUI;
+
+public readonly record struct ApplicationStates(
+    CollectionType CollectionType,
+    int CollectionIndex,
+    int CollectionCount,
+    int? DirectoryIndex,
+    int? DirectoryCount,
+
+    ViewMode ViewMode,
+
+    float Zoom,
+    DisplayMode DisplayMode,
+    bool ViewLocked,
+    string SamplingMode,
+    
+    bool InfoVisible,
+    bool HelpVisible,
+    bool SidebarVisible,
+
+    bool IsFullscreen,
+    bool UiHidden,
+    bool HasPrevious,
+    bool HasNext,
+    
+    bool DropActive,
+    bool DropAborted,
+    long DropPathsEnqueued,
+    long DropFilesEnumerated,
+    long DropFilesSupported,
+
+    bool ScanActive,
+    bool ScanAborted,
+    ScanPhase ScanPhase,
+    int ScanDone,
+    int ScanTotal,
+
+    string Backend,
+    DisplayCapabilities Display,
+    bool BackendSupportsExtendedRange
+);

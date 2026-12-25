@@ -1,4 +1,6 @@
-using Lyra.FileLoader.Navigation;
+using Lyra.GUI;
+using Lyra.Session;
+using Lyra.Imaging.Content.Variants;
 using Lyra.SystemUtils;
 using SkiaSharp;
 using static SDL3.SDL;
@@ -26,6 +28,8 @@ public partial class SdlCore
             { Scancode.Left, PreviousImage },
             { Scancode.Home, FirstImage },
             { Scancode.End, LastImage },
+            { Scancode.Leftbracket, PreviousVariant },
+            { Scancode.Rightbracket, NextVariant },
             { Scancode.I, ToggleInfo },
             { Scancode.B, ToggleBackground },
             { Scancode.F, ToggleFullscreen },
@@ -35,12 +39,16 @@ public partial class SdlCore
             { Scancode.S, ToggleSampling },
             { Scancode.H, ToggleHelp },
             { Scancode.U, ToggleSidebar },
+            { Scancode.L, ToggleViewLock },
             { Scancode.Return, OpenFileExplorer }
         };
     }
 
     private void HandleScancode(Scancode scancode, Keymod mods)
     {
+        if (_ui.ActiveOverlay != OverlayKind.None && scancode != Scancode.Escape)
+            return;
+
         var absoluteModifier = OperatingSystem.IsMacOS() && (mods & Keymod.GUI) != 0;
         var edgeModifier = OperatingSystem.IsMacOS()
             ? (mods & Keymod.Alt) != 0
@@ -60,19 +68,21 @@ public partial class SdlCore
         {
             // In duplicates mode the edge modifier steps between groups
             // (decrease / increase the group id) instead of directory edges.
-            if (DirectoryNavigator.IsDuplicatesMode)
+            switch (CurrentViewMode())
             {
-                if (scancode == Scancode.Left)
-                    PreviousGroup();
-                else if (scancode == Scancode.Right)
-                    NextGroup();
-            }
-            else
-            {
-                if (scancode == Scancode.Left)
-                    MoveToLeftEdge();
-                else if (scancode == Scancode.Right)
-                    MoveToRightEdge();
+                case ViewMode.Duplicates:
+                    if (scancode == Scancode.Left)
+                        PreviousGroup();
+                    else if (scancode == Scancode.Right)
+                        NextGroup();
+                    break;
+
+                case ViewMode.Default:
+                    if (scancode == Scancode.Left)
+                        MoveToLeftEdge();
+                    else if (scancode == Scancode.Right)
+                        MoveToRightEdge();
+                    break;
             }
 
             return;
@@ -84,7 +94,10 @@ public partial class SdlCore
     
     private void HandleEscape()
     {
-        if (_renderer.UIManager.DismissModalIfOpen())
+        if (_ui.DismissPopupIfOpen())
+            return;
+
+        if (_ui.DismissModalIfOpen())
             return;
 
         if (CancelDropIfActive())
@@ -93,32 +106,35 @@ public partial class SdlCore
         if (_duplicateScanService.CancelIfRunning())
             return;
 
+        if (TryLeaveViewMode())
+            return;
+
         ExitApplication();
     }
 
     private void NextImage()
     {
-        if (DirectoryNavigator.HasNext())
+        if (_session.Navigator.HasNext())
         {
-            DirectoryNavigator.MoveToNext();
+            _session.Navigator.MoveToNext();
             LoadImage(NavigationDirection.Forward);
         }
     }
 
     private void PreviousImage()
     {
-        if (DirectoryNavigator.HasPrevious())
+        if (_session.Navigator.HasPrevious())
         {
-            DirectoryNavigator.MoveToPrevious();
+            _session.Navigator.MoveToPrevious();
             LoadImage(NavigationDirection.Backward);
         }
     }
 
     private void FirstImage()
     {
-        if (!DirectoryNavigator.IsFirst())
+        if (!_session.Navigator.IsFirst())
         {
-            DirectoryNavigator.MoveToFirst();
+            _session.Navigator.MoveToFirst();
             // Correct - if the first image was deleted, the direction should be forward.
             LoadImage(NavigationDirection.Forward);
         }
@@ -126,9 +142,9 @@ public partial class SdlCore
 
     private void LastImage()
     {
-        if (!DirectoryNavigator.IsLast())
+        if (!_session.Navigator.IsLast())
         {
-            DirectoryNavigator.MoveToLast();
+            _session.Navigator.MoveToLast();
             // Correct - if the first image was deleted, the direction should be backward.
             LoadImage(NavigationDirection.Backward);
         }
@@ -136,31 +152,41 @@ public partial class SdlCore
 
     private void MoveToLeftEdge()
     {
-        if (!DirectoryNavigator.IsFirst())
+        if (!_session.Navigator.IsFirst())
         {
-            DirectoryNavigator.MoveToLeftEdge();
+            _session.Navigator.MoveToLeftEdge();
             LoadImage(NavigationDirection.Backward);
         }
     }
 
     private void MoveToRightEdge()
     {
-        if (!DirectoryNavigator.IsLast())
+        if (!_session.Navigator.IsLast())
         {
-            DirectoryNavigator.MoveToRightEdge();
+            _session.Navigator.MoveToRightEdge();
             LoadImage(NavigationDirection.Forward);
         }
     }
 
+    private void NextVariant() => StepVariant(+1);
+
+    private void PreviousVariant() => StepVariant(-1);
+
+    private void StepVariant(int steps)
+    {
+        if (_composite?.Content is VariantContainer variants && variants.StepFrom(steps) is { } index)
+            OnVariantSelected(index);
+    }
+
     private void NextGroup()
     {
-        if (DirectoryNavigator.MoveToNextGroup())
+        if (_session.Navigator.MoveToNextGroup())
             LoadImage(NavigationDirection.Forward);
     }
 
     private void PreviousGroup()
     {
-        if (DirectoryNavigator.MoveToPreviousGroup())
+        if (_session.Navigator.MoveToPreviousGroup())
             LoadImage(NavigationDirection.Backward);
     }
 
@@ -204,7 +230,7 @@ public partial class SdlCore
 
     private void ToggleSampling()
     {
-        if (_renderer.IsCompositeResolutionIndependent)
+        if (_composite?.Content?.IsResolutionIndependent == true)
             return;
 
         _viewState.ToggleSampling();
@@ -220,9 +246,11 @@ public partial class SdlCore
 
     private void ToggleUi() => _viewState.ToggleUi();
 
+    private void ToggleViewLock() => _viewState.ToggleViewLock();
+
     private void OpenFileExplorer()
     {
-        var path = DirectoryNavigator.GetCurrent() ?? DirectoryNavigator.GetTopDirectory();
+        var path = _session.Navigator.GetCurrent() ?? _session.Navigator.GetTopDirectory();
         if (path != null)
             FileExplorerOpener.RevealPath(path);
     }
@@ -244,13 +272,9 @@ public partial class SdlCore
             _zoomPercentage = DimensionHelper.ActualSize;
         }
 
-        _renderer.SetDisplayMode(_displayMode);
-        _renderer.SetZoom(_zoomPercentage);
-
         _panHelper.UpdateZoom(_zoomPercentage);
         _panHelper.CurrentOffset = SKPoint.Empty; // reset offset on mode toggle
         _panHelper.Clamp();
-        _renderer.SetOffset(_panHelper.CurrentOffset);
     }
 
     private void ZoomIn() => ApplyZoom(DimensionHelper.GetNextZoom(_zoomPercentage, +1));
@@ -301,13 +325,9 @@ public partial class SdlCore
                 ? DisplayMode.FitToScreen
                 : DisplayMode.Free;
 
-        _renderer.SetDisplayMode(_displayMode);
-        _renderer.SetZoom(_zoomPercentage);
-
         _panHelper.UpdateZoom(_zoomPercentage);
         _panHelper.CurrentOffset = newOffset;
         _panHelper.Clamp();
-        _renderer.SetOffset(_panHelper.CurrentOffset);
     }
 
     private void UpdateFitToScreen()
@@ -317,8 +337,6 @@ public partial class SdlCore
 
         _zoomPercentage = DimensionHelper.GetZoomToFitScreen(_window, _composite.LogicalWidth, _composite.LogicalHeight);
         _displayMode = DimensionHelper.IsActualSize(_zoomPercentage) ? DisplayMode.OriginalImageSize : DisplayMode.FitToScreen;
-        _renderer.SetDisplayMode(_displayMode);
-        _renderer.SetZoom(_zoomPercentage);
     }
 
     private void StartPanning(float x, float y)
@@ -344,6 +362,5 @@ public partial class SdlCore
             return;
 
         _panHelper.Move(x, y);
-        _renderer.SetOffset(_panHelper.CurrentOffset);
     }
 }

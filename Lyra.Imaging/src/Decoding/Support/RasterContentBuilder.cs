@@ -1,8 +1,9 @@
 using Lyra.Common;
 using Lyra.Imaging.ConstraintsProvider;
+using Lyra.Imaging.Content;
+using Lyra.Imaging.Content.Hdr;
 using Lyra.Imaging.Content.Tiling;
 using SkiaSharp;
-using Lyra.Imaging.Content;
 
 namespace Lyra.Imaging.Decoding.Support;
 
@@ -12,72 +13,69 @@ namespace Lyra.Imaging.Decoding.Support;
 /// </summary>
 internal static class RasterContentBuilder
 {
-    public static ICompositeContent Build(SKBitmap bitmap, Composite composite, float? sceneWhitePoint = null)
+    public static ICompositeContent Build(SKBitmap bitmap, DecodeContext context, float? sceneWhitePoint = null, SceneEncoding encoding = SceneEncoding.Linear)
     {
         ArgumentNullException.ThrowIfNull(bitmap);
-        ArgumentNullException.ThrowIfNull(composite);
+        ArgumentNullException.ThrowIfNull(context);
 
         bitmap.SetImmutable();
 
-        var bytes = (long)bitmap.Width * bitmap.Height * Math.Max(1, bitmap.ColorType.GetBytesPerPixel());
-        if (bytes <= DecodePolicy.SingleTextureCeilingBytes)
-            return Single(bitmap, sceneWhitePoint);
+        if (DecodePolicy.FitsOneTexture(bitmap.Width, bitmap.Height, ImageBytes.PerPixel(bitmap.ColorType)))
+            return Single(bitmap, sceneWhitePoint, encoding);
 
         try
         {
-            var large = BuildLarge(bitmap, composite);
+            var large = BuildLarge(bitmap, context);
 
             if (sceneWhitePoint is { } whitePoint)
-                large.MarkSceneReferred(whitePoint);
+                large.MarkSceneReferred(whitePoint, encoding);
 
             return large;
         }
         catch (Exception ex)
         {
             Logger.Warning($"[RasterContentBuilder] Could not build the tiled form ({ex.Message}); falling back to a single texture.");
-            return Single(bitmap, sceneWhitePoint);
+            return Single(bitmap, sceneWhitePoint, encoding);
         }
     }
 
     /// <summary>One texture for the whole image, scene-referred when a white point came with it.</summary>
-    private static RasterContent Single(SKBitmap bitmap, float? sceneWhitePoint)
+    private static RasterContent Single(SKBitmap bitmap, float? sceneWhitePoint, SceneEncoding encoding)
     {
         var image = SKImage.FromBitmap(bitmap);
 
         return sceneWhitePoint is { } whitePoint
-            ? new HdrRasterContent(bitmap, image, whitePoint)
+            ? new HdrRasterContent(bitmap, image, whitePoint, encoding)
             : new RasterContent(bitmap, image);
     }
 
-    private static RasterLargeContent BuildLarge(SKBitmap bitmap, Composite composite)
+    private static RasterLargeContent BuildLarge(SKBitmap bitmap, DecodeContext context)
     {
         var width = bitmap.Width;
         var height = bitmap.Height;
 
         var content = new RasterLargeContent(width, height);
 
-        composite.FullWidth = width;
-        composite.FullHeight = height;
+        context.SetFullSize(width, height);
 
         try
         {
-            content.SetPreview(CreatePreview(bitmap));
+            content.SetPreview(CreatePreview(bitmap, context.Options));
             content.SetTiles(CreateTiles(bitmap, out var tileCount));
 
             content.MarkAllTilesReady(tileCount);
         }
         catch
         {
-            content.SetPreview(null);
+            // The preview and any tiles cut so far; the bitmap stays for the single-texture fallback.
+            content.Dispose();
             throw;
         }
 
-        var bytes = (long)width * height * Math.Max(1, bitmap.ColorType.GetBytesPerPixel());
-
-        Logger.Info($"[RasterContentBuilder] {width}x{height} is {bytes / 1024 / 1024} MB as " +
-                    $"{bitmap.ColorType}, over the {DecodePolicy.SingleTextureCeilingBytes / 1024 / 1024} MB " +
-                    "single-texture budget; publishing a preview plus tiles so the GPU only holds " +
-                    "what is on screen.");
+        Logger.Debug($"[RasterContentBuilder] {width}x{height} is {ImageBytes.Of(bitmap) / 1024 / 1024} MB as " +
+                     $"{bitmap.ColorType}, over the {DecodePolicy.SingleTextureCeilingBytes / 1024 / 1024} MB " +
+                     "single-texture budget; publishing a preview plus tiles so the GPU only holds " +
+                     "what is on screen.");
 
         return content;
     }
@@ -85,9 +83,9 @@ internal static class RasterContentBuilder
     /// <summary>
     /// A display-sized copy, drawn whenever it is sharp enough for the current zoom.
     /// </summary>
-    private static SKImage? CreatePreview(SKBitmap bitmap)
+    private static SKImage? CreatePreview(SKBitmap bitmap, DecodeOptions options)
     {
-        var (targetWidth, targetHeight) = PreviewSize(bitmap.Width, bitmap.Height);
+        var (targetWidth, targetHeight) = options.PreviewSize(bitmap.Width, bitmap.Height);
 
         var info = new SKImageInfo(targetWidth, targetHeight, bitmap.ColorType, bitmap.AlphaType, bitmap.ColorSpace);
         var preview = bitmap.Resize(info, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
@@ -102,10 +100,8 @@ internal static class RasterContentBuilder
         return SKImage.FromBitmap(preview);
     }
 
-    internal static (int Width, int Height) PreviewSize(int width, int height)
+    internal static (int Width, int Height) PreviewSize(int width, int height, int maxWidth, int maxHeight)
     {
-        var (maxWidth, maxHeight) = PreviewBounds();
-
         var scale = MathF.Min(1f, MathF.Min(maxWidth / (float)width, maxHeight / (float)height));
 
         return (Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)));

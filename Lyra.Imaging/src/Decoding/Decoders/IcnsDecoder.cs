@@ -1,5 +1,6 @@
 using Lyra.Common;
-using Lyra.Imaging.Content;
+using Lyra.Imaging.Content.Variants;
+using Lyra.Imaging.Decoding.Decoders.J2K;
 using Lyra.Imaging.Decoding.Support;
 using Lyra.Imaging.Interop;
 using Lyra.ManagedCodecs.Raster.Icns;
@@ -14,7 +15,7 @@ namespace Lyra.Imaging.Decoding.Decoders;
 /// </summary>
 internal sealed class IcnsDecoder : IconContainerDecoder<IcnsEntry>
 {
-    public override bool CanDecode(ImageFormatType format) => format == ImageFormatType.Icns;
+    public override IReadOnlyList<ImageFormatType> Formats { get; } = [ImageFormatType.Icns];
 
     protected override string EntryNoun => "icon";
 
@@ -71,15 +72,15 @@ internal sealed class IcnsDecoder : IconContainerDecoder<IcnsEntry>
             .ThenByDescending(icon => icon.Entry.Scale)
             .ThenBy(icon => icon.Entry.Type.Code, StringComparer.Ordinal);
 
-    protected override void ReportFormatSpecific(Composite composite, IReadOnlyList<DecodedIcon> icons)
+    protected override void ReportFormatSpecific(DecodeContext context, IReadOnlyList<DecodedIcon> icons)
     {
         var retina = icons.Count(icon => icon.Entry.Scale > 1);
         if (retina > 0)
-            composite.AddFormatSpecific("Retina Entries", $"{retina} of {icons.Count}");
+            context.AddFormatSpecific("Retina Entries", $"{retina} of {icons.Count}");
 
-        AddEncodings(composite, icons);
+        AddEncodings(context, icons);
 
-        composite.AddFormatSpecific("Types", string.Join(", ", icons.Select(icon => icon.Entry.Type.Code).Order(StringComparer.Ordinal)));
+        context.AddFormatSpecific("Types", string.Join(", ", icons.Select(icon => icon.Entry.Type.Code).Order(StringComparer.Ordinal)));
     }
 
     private static SKBitmap? DecodeEmbedded(byte[] data, IcnsEntry entry)
@@ -130,16 +131,8 @@ internal sealed class IcnsDecoder : IconContainerDecoder<IcnsEntry>
                 DecoderValidation.RequireSaneDimensions(width, height);
                 DecoderValidation.RequireValidStride(strideBytes, width);
 
-                var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-                var bitmap = new SKBitmap(info);
-
-                var src = (byte*)nativePixels;
-                var dst = (byte*)bitmap.GetPixels();
-                var dstStride = bitmap.Info.RowBytes;
-                var rowBytes = Math.Min(strideBytes, dstStride);
-
-                for (var y = 0; y < height; y++)
-                    Buffer.MemoryCopy(src + ((nint)y * strideBytes), dst + ((nint)y * dstStride), dstStride, rowBytes);
+                var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+                PixelCopy.CopyRows(nativePixels, strideBytes, bitmap);
 
                 return bitmap;
             }

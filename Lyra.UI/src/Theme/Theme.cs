@@ -12,6 +12,7 @@ public sealed record Theme
     public required SKColor Faint { get; init; }
 
     public required SKColor SelectedForeground { get; init; }
+    public required SKColor SecondaryForeground { get; init; }
     public required SKColor SelectedBackground { get; init; }
     public required SKColor ForegroundDark { get; init; }
 
@@ -28,6 +29,8 @@ public sealed record Theme
     public required SKColor Danger { get; init; }
     public required SKColor HoverDanger { get; init; }
     public required SKColor PressedDanger { get; init; }
+
+    public required SKColor Warning { get; init; }
 
     public required SKColor Subtle { get; init; }
     public required SKColor HoverSubtle { get; init; }

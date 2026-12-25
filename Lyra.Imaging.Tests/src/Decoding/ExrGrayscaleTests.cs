@@ -11,7 +11,7 @@ public class ExrGrayscaleTests
     // 4x2 uncompressed EXR with a single 32-bit float channel named "R", holding the ramp
     // 0.00 0.25 0.50 1.00 / 1.00 0.50 0.25 0.00. The ramp (rather than a flat fill) keeps
     // the test honest about the broadcast copying real pixel data into G and B.
-    private const string SingleChannelExrBase64 =
+    internal const string SingleChannelExrBase64 =
         "di8xAQIAAABjaGFubmVscwBjaGxpc3QAEwAAAFIAAgAAAAAAAAABAAAAAQAAAABjb21wcmVzc2lvbgBjb21wcmVzc2" +
         "lvbgABAAAAAGRhdGFXaW5kb3cAYm94MmkAEAAAAAAAAAAAAAAAAwAAAAEAAABkaXNwbGF5V2luZG93AGJveDJpABAA" +
         "AAAAAAAAAAAAAAMAAAABAAAAbGluZU9yZGVyAGxpbmVPcmRlcgABAAAAAHBpeGVsQXNwZWN0UmF0aW8AZmxvYXQABA" +
@@ -91,8 +91,9 @@ public class ExrGrayscaleTests
             Assert.True(bitmap.GetPixel(0, 0).Red < bitmap.GetPixel(3, 0).Red);
             Assert.True(bitmap.GetPixel(0, 1).Red > bitmap.GetPixel(3, 1).Red);
 
-            // 3. And it is reported as grayscale in the metadata panel.
-            Assert.Contains(new KeyValuePair<string, string>("GrayScale", "True"), formatSpecific);
+            // 3. And it is reported as grayscale in the metadata panel, with its range.
+            Assert.Contains(new KeyValuePair<string, string>("Grayscale", "Yes"), formatSpecific);
+            Assert.Contains(formatSpecific, pair => pair.Key == "Dynamic Range");
         });
     }
 
@@ -102,7 +103,7 @@ public class ExrGrayscaleTests
         Decode(SingleChannelExrBase64, (_, formatSpecific) =>
         {
             Assert.Contains(new KeyValuePair<string, string>("Bit Depth", "32-bit float"), formatSpecific);
-            Assert.Contains(new KeyValuePair<string, string>("Alpha", "False"), formatSpecific);
+            Assert.Contains(new KeyValuePair<string, string>("Has Alpha", "No"), formatSpecific);
             Assert.Contains(new KeyValuePair<string, string>("Color Space", "Linear Gray"), formatSpecific);
         });
     }
@@ -115,9 +116,9 @@ public class ExrGrayscaleTests
             // Sample format comes from the color channels, and a file with no chromaticities
             // attribute is Rec.709 by definition rather than "custom".
             Assert.Contains(new KeyValuePair<string, string>("Bit Depth", "16-bit float"), formatSpecific);
-            Assert.Contains(new KeyValuePair<string, string>("Alpha", "True"), formatSpecific);
+            Assert.Contains(new KeyValuePair<string, string>("Has Alpha", "Yes"), formatSpecific);
             Assert.Contains(new KeyValuePair<string, string>("Color Space", "Linear Rec.709"), formatSpecific);
-            Assert.Contains(new KeyValuePair<string, string>("GrayScale", "False"), formatSpecific);
+            Assert.Contains(new KeyValuePair<string, string>("Grayscale", "No"), formatSpecific);
         });
     }
 

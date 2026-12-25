@@ -47,18 +47,22 @@ The architecture is designed around fast, non-blocking image loading:
   RGBA interface refuses - 10, 12 and 14-bit samples, 32 and 64-bit, IEEE float, one-bit color - are read at their own
   depth instead, so a float TIFF reaches the HDR pipeline scene-referred rather than flattened to eight bits on the way in.
   Each page of a multi-page TIFF is selectable from the sidebar's **PAGES** section.
+- An animated GIF is not played. Its frames are listed in the sidebar's **FRAMES** section with each frame's own
+  rectangle, delay and encoded size.
 - Slow and network storage is handled without stalling: large reads are cancellable, preloads step aside for the image
   being shown, and a TIFF too large to buffer in memory is first copied to a local scratch file in managed, cancellable
   chunks. A load that takes a while shows a progress bar - bytes transferred, then a decode estimate learned from
   previous loads of the same format.
 
 Decoding is split into two layers. **Lyra.ManagedCodecs** is a pure-managed, dependency-free codec library that
-owns the formats Lyra decodes itself - TGA, Radiance HDR, the ICO and ICNS icon containers, and the GPU texture
+owns the formats Lyra decodes itself - TGA, QOI, Radiance HDR, the ICO and ICNS icon containers, and the GPU texture
 containers (DDS, KTX, KTX2) together with their block formats (BC1–BC7, BC6H, ETC2 / EAC, ASTC). These readers parse
 the container structure in C#, slice each subresource as a zero-copy view into the source file, treat all input as
 hostile (every byte range and surface size is bounds-checked against overflow), and decode only the surface actually
-needed - so a thumbnail or a perceptual hash never pays to decode a full-resolution mip. Because nothing here links a
-native library, it behaves identically on every platform .NET targets.
+needed - so a thumbnail or a perceptual hash never pays to decode a full-resolution mip. It also reads the structure
+of GIF, animated WebP and APNG, whose pixels Skia decodes, and the sample tables of AVIF and HEIF sequences: the GIF
+block layout, the WebP and APNG chunks, each frame's encoded size, palette or encoding, and a check of a GIF frame's
+pixel data that says why a frame Skia rejects is damaged. Because nothing here links a native library, it behaves identically on every platform .NET targets.
 
 For the remaining formats Lyra integrates lightweight native interop wrappers for EXR, JPEG 2000, JPEG XL, and TIFF
 decoding, delegating format-specific work to focused libraries. The one native exception inside the managed codec layer

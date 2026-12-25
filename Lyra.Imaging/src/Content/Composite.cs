@@ -1,5 +1,9 @@
 using Lyra.Common;
-using Lyra.Psd.Core.Decode.Layers;
+using Lyra.Imaging.Content.Exif;
+using Lyra.Imaging.Content.Hdr;
+using Lyra.Imaging.Content.Status;
+using Lyra.Imaging.Content.Textures;
+using Lyra.Imaging.Content.Variants;
 
 namespace Lyra.Imaging.Content;
 
@@ -17,43 +21,119 @@ public sealed class Composite : IDisposable
         FileSizeBytes = ReadSize(fileInfo);
     }
 
-    // Common
+    /// <summary>
+    /// An image held in memory, such as a texture inside a 3D model. <paramref name="fileInfo"/>
+    /// names it and is never opened; the decoders read <see cref="Payload"/> instead.
+    /// </summary>
+    internal Composite(FileInfo fileInfo, ImageFormatType format, byte[] payload)
+    {
+        FileInfo = fileInfo;
+        ImageFormatType = format;
+        Payload = payload;
+        FileSizeBytes = payload.LongLength;
+    }
+
     public FileInfo FileInfo { get; }
+
+    /// <summary>The image's bytes when it is not a file of its own.</summary>
+    internal byte[]? Payload { get; }
+
+    /// <summary>The file's first bytes, as read when its format was detected; null until then.</summary>
+    internal byte[]? Head { get; set; }
 
     public long? FileSizeBytes { get; }
 
-    public string? DecoderName;
-    public ImageFormatType ImageFormatType { get; set; }
+    private volatile string? _decoderName;
 
-    // Authoritative document size (e.g. PSD full size when only preview is decoded)
-    public float? FullWidth;
-    public float? FullHeight;
+    public string? DecoderName
+    {
+        get => _decoderName;
+        internal set => _decoderName = value;
+    }
+
+    private volatile ImageFormatType _imageFormatType;
+
+    public ImageFormatType ImageFormatType
+    {
+        get => _imageFormatType;
+        internal set => _imageFormatType = value;
+    }
+
+    private sealed record FullSize(float Width, float Height);
+
+    private volatile FullSize? _fullSize;
+
+    /// <summary>The document's own size, when the content holds less of it (e.g. a PSD's preview).</summary>
+    public float? FullWidth => _fullSize?.Width;
+
+    /// <inheritdoc cref="FullWidth"/>
+    public float? FullHeight => _fullSize?.Height;
+
+    internal void SetFullSize(float width, float height) => _fullSize = new FullSize(width, height);
 
     public LoadMeasurement Timing { get; } = new();
-    
+
     public long? PixelCount => Volatile.Read(ref _pixelCount) is var pixels and > 0 ? pixels : null;
 
     private long _pixelCount;
 
-    public CompositeState State = CompositeState.Pending;
+    private int _state = (int)CompositeState.Pending;
 
-    public volatile LoadFailure? Failure;
+    public CompositeState State => (CompositeState)Volatile.Read(ref _state);
 
-    internal void Fail(LoadFailure failure)
+    internal static bool CanMove(CompositeState from, CompositeState to) => from switch
     {
-        Failure = failure;
-        State = CompositeState.Failed;
+        CompositeState.Pending => to is CompositeState.Loading or CompositeState.Failed or CompositeState.Cancelled or CompositeState.Disposed,
+        CompositeState.Loading => to is CompositeState.Ready or CompositeState.Complete or CompositeState.Failed or CompositeState.Cancelled or CompositeState.Disposed,
+        CompositeState.Ready => to is CompositeState.Complete or CompositeState.Failed or CompositeState.Cancelled or CompositeState.Disposed,
+        CompositeState.Complete or CompositeState.Failed or CompositeState.Cancelled => to is CompositeState.Disposed,
+        _ => false
+    };
+
+    internal bool TryTransition(CompositeState to)
+    {
+        while (true)
+        {
+            var from = State;
+            if (!CanMove(from, to))
+                return false;
+
+            if (TryTransition(from, to))
+                return true;
+        }
+    }
+
+    internal bool TryTransition(CompositeState from, CompositeState to) => CanMove(from, to) && Interlocked.CompareExchange(ref _state, (int)to, (int)from) == (int)from;
+
+    private volatile LoadFailure? _failure;
+
+    /// <summary>Why the load failed; set before <see cref="State"/> reads Failed.</summary>
+    public LoadFailure? Failure => _failure;
+
+    /// <summary>False when the composite has already finished, failed or gone.</summary>
+    internal bool Fail(LoadFailure failure)
+    {
+        if (Interlocked.CompareExchange(ref _failure, failure, null) is not null)
+            return false;
+
+        if (TryTransition(CompositeState.Failed))
+            return true;
+
+        Interlocked.CompareExchange(ref _failure, null, failure);
+        return false;
     }
 
     public event Action<Composite>? Completed;
     public event Action<Composite>? ProgressChanged;
     internal event Action<Composite>? PixelCountReported;
+    
+    internal volatile Task BackgroundDecodeTask = Task.CompletedTask;
 
-    /// <summary>
-    /// A decode that outlives the call that started it - the PSD layer pass is the one - so that
-    /// the loader can defer disposing the composite until it has finished with it.
-    /// </summary>
-    internal Task BackgroundDecodeTask = Task.CompletedTask;
+    /// <summary>The queued task that starts <see cref="BackgroundDecodeTask"/>, which the loader promotes.</summary>
+    internal volatile Task BackgroundDecodeStart = Task.CompletedTask;
+
+    /// <summary>Whether this is the image on screen; set by the loader. Its work goes ahead of preloads.</summary>
+    internal volatile bool IsCurrent;
 
     private int _readySignaled;
     private int _completeSignaled;
@@ -66,11 +146,31 @@ public sealed class Composite : IDisposable
 
     public volatile ExifOrientation AppliedOrientation = ExifOrientation.Normal;
 
+    /// <summary>
+    /// A status line for work that keeps running after the first image is on screen, such as a raw
+    /// developing behind its preview; once the work is done, it says how it went. Null when there
+    /// is nothing to report. Set from the decoder thread, which signals progress after each change.
+    /// </summary>
+    public volatile LoadStage? Stage;
+
+    /// <summary>
+    /// True while a preview stands in for a scene-referred image that is still on its way, so the
+    /// HDR controls show up right away instead of popping in when the image arrives.
+    /// </summary>
+    public volatile bool HdrPending;
+
+    /// <summary>
+    /// Set by a decoder when the image is shown, but not whole. A set of renditions keeps one per
+    /// rendition instead, on <see cref="VariantContainer.WarningOf"/>.
+    /// </summary>
+    public volatile LoadWarning? Warning;
+
     private readonly Dictionary<string, string> _formatSpecific = new();
     private readonly Lock _formatSpecificLock = new();
+    private int _formatSpecificVersion;
 
-    public IReadOnlyList<StructureGroup>? Structure;
-    public LayerRecord[]? PsdLayers;
+    public volatile IReadOnlyList<StructureGroup>? Structure;
+    public volatile LayerEntry[]? Layers;
 
     /// <summary>
     /// Why the scene-referred half-float form was not kept, or null when it was and for everything
@@ -81,16 +181,24 @@ public sealed class Composite : IDisposable
     public bool IsHdrImage => IsHdrDecoded || HdrBakedReason is not null;
 
     /// <summary>Whether the pixels are still scene-referred, and so whether exposure and curve apply at draw time.</summary>
-    public bool IsHdrDecoded => Displayed is HdrRasterContent or RasterLargeContent { HasScenePreview: true };
+    public bool IsHdrDecoded => Displayed is HdrRasterContent or RasterLargeContent { HasScenePreview: true } or ContactSheetContent { HasHdrCells: true };
+
+    /// <summary>What the image on screen says about where its light ends, and its own curve.</summary>
+    public SceneRange DisplayedRange => Displayed switch
+    {
+        HdrRasterContent hdr => hdr.Range,
+        RasterLargeContent large => large.Range,
+        _ => default
+    };
 
     /// <summary>What is on screen: the content itself, or the rendition a page set is showing.</summary>
-    private ICompositeContent? Displayed => Content is VariantRasterContent variants ? variants.Active : Content;
+    private ICompositeContent? Displayed => Content is VariantContainer variants ? variants.Active : Content;
 
-    public float LogicalWidth => Content is VariantRasterContent pages
+    public float LogicalWidth => Content is VariantContainer pages
         ? pages.DecodedWidth ?? 0f
         : FullWidth ?? Content?.DecodedWidth ?? 0f;
 
-    public float LogicalHeight => Content is VariantRasterContent pages
+    public float LogicalHeight => Content is VariantContainer pages
         ? pages.DecodedHeight ?? 0f
         : FullHeight ?? Content?.DecodedHeight ?? 0f;
 
@@ -114,7 +222,24 @@ public sealed class Composite : IDisposable
     {
         lock (_formatSpecificLock)
         {
+            if (_formatSpecific.TryGetValue(key, out var existing) && existing == value)
+                return;
+
             _formatSpecific[key] = value;
+            _formatSpecificVersion++;
+        }
+    }
+
+    /// <summary>Records a yes-or-no format-specific entry.</summary>
+    public void AddFormatSpecific(string key, bool value) => AddFormatSpecific(key, value ? "Yes" : "No");
+
+    /// <summary>Changes whenever an entry is added or its value changes, so the UI knows to redraw.</summary>
+    public int FormatSpecificVersion
+    {
+        get
+        {
+            lock (_formatSpecificLock)
+                return _formatSpecificVersion;
         }
     }
 
@@ -161,8 +286,7 @@ public sealed class Composite : IDisposable
 
         Timing.MarkReady();
 
-        if (State == CompositeState.Loading)
-            State = CompositeState.Ready;
+        TryTransition(CompositeState.Loading, CompositeState.Ready);
 
         ProgressChanged?.Invoke(this);
     }
@@ -174,8 +298,7 @@ public sealed class Composite : IDisposable
 
         Timing.MarkComplete();
 
-        if (State is CompositeState.Loading or CompositeState.Ready)
-            State = CompositeState.Complete;
+        TryTransition(CompositeState.Complete);
 
         ProgressChanged?.Invoke(this);
         Completed?.Invoke(this);
@@ -183,11 +306,12 @@ public sealed class Composite : IDisposable
 
     internal void SignalProgress() => ProgressChanged?.Invoke(this);
 
+    /// <summary>Runs once. The content is taken off the composite before it is disposed.</summary>
     public void Dispose()
     {
-        Content?.Dispose();
-        Content = null;
+        if (!TryTransition(CompositeState.Disposed))
+            return;
 
-        State = CompositeState.Disposed;
+        Interlocked.Exchange(ref Content, null)?.Dispose();
     }
 }

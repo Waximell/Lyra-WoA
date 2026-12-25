@@ -1,5 +1,6 @@
 using Lyra.Common;
 using Lyra.Imaging.Content;
+using Lyra.Imaging.Content.Status;
 using Lyra.Imaging.Decoding.Support;
 using Lyra.Imaging.Interop;
 using Lyra.Imaging.Loading;
@@ -14,7 +15,7 @@ namespace Lyra.Imaging.Decoding.Decoders.Tiff;
 internal static class TiffNativeLayout
 {
     /// <summary>The most one image may cost while it is read at its own sample layout.</summary>
-    internal static long BudgetBytes => ImageLoader.CacheBudgetBytes / 2;
+    internal static long BudgetBytes => CacheBudget.Bytes / 2;
 
     /// <summary>
     /// What reading this directory at its own layout costs at peak: the file's own packing plus
@@ -35,8 +36,11 @@ internal static class TiffNativeLayout
     /// </summary>
     internal static void RequireWithinBudget(string path, TiffNative.DirectoryInfo info, bool isFloat)
     {
-        if (info.Width == 0 || info.Height == 0 || info.Width > int.MaxValue || info.Height > int.MaxValue)
-            throw new InvalidOperationException($"{Path.GetFileName(path)} declares dimensions this path cannot read: {info.Width}x{info.Height}.");
+        if (info.Width == 0 || info.Height == 0)
+            throw new LoadFailureException(LoadFailureKind.DecodeFailed, $"{Path.GetFileName(path)} declares dimensions this path cannot read: {info.Width}x{info.Height}.");
+
+        if (info.Width > int.MaxValue || info.Height > int.MaxValue)
+            throw new LoadFailureException(LoadFailureKind.TooLarge, $"{Path.GetFileName(path)} declares dimensions this path cannot read: {info.Width}x{info.Height}.");
 
         DecoderValidation.RequireSaneDimensions((int)info.Width, (int)info.Height);
 
@@ -53,12 +57,12 @@ internal static class TiffNativeLayout
             "Layouts read this way are held whole; nothing streams them.");
     }
 
-    public static ICompositeContent Decode(string path, int directory, TiffNative.DirectoryInfo info, Composite composite, CancellationToken ct)
+    public static ICompositeContent Decode(string path, int directory, TiffNative.DirectoryInfo info, DecodeContext context, CancellationToken ct)
     {
-        var transfer = new IoTally(composite);
+        var transfer = new IoTally(context);
         var (read, kind) = Read(path, directory, info, ct, transfer);
 
-        transfer.ReportTo(composite);
+        transfer.ReportTo(context);
 
         try
         {
@@ -71,14 +75,14 @@ internal static class TiffNativeLayout
                 unsafe
                 {
                     var floats = new Span<float>((void*)read.Pixels, checked(read.Width * read.Height * 4));
-                    var content = HdrImageBuilder.Build(floats, read.Width, read.Height, composite, ct, out var isGrayscale);
+                    var content = HdrImageBuilder.Build(floats, read.Width, read.Height, context, ct, out var facts);
 
-                    composite.AddFormatSpecific("GrayScale", isGrayscale.ToString());
+                    facts.Describe(context);
                     return content;
                 }
             }
 
-            return RasterContentBuilder.Build(IntegerBitmap(read, kind), composite);
+            return RasterContentBuilder.Build(IntegerBitmap(read, kind), context);
         }
         finally
         {
@@ -120,7 +124,7 @@ internal static class TiffNativeLayout
 
         RequireWithinBudget(path, info, isFloat);
 
-        Logger.Info($"[TiffDecoder] {Path.GetFileName(path)} is {info.BitsPerSample}-bit x{info.SamplesPerPixel} " +
+        Logger.Debug($"[TiffDecoder] {Path.GetFileName(path)} is {info.BitsPerSample}-bit x{info.SamplesPerPixel} " +
                     $"{(isFloat ? "float" : "integer")}, which the RGBA interface refuses; " +
                     $"reading it at its own layout as {kind} " +
                     $"({PeakBytes(info, isFloat) / (1024 * 1024)} MB at peak).");

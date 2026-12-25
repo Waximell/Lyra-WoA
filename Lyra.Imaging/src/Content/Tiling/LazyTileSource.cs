@@ -79,8 +79,6 @@ public sealed class LazyTileSource : ITileSource
     /// <summary>Raised on a background thread when a tile becomes drawable.</summary>
     public event Action<LazyTileSource>? TileReady;
 
-    public int TileCount => _tilesX * _tilesY;
-
     /// <summary>
     /// The level to draw at this scale: the coarsest one whose texels are still at least as dense
     /// as the screen needs, so nothing is ever magnified and the texture drawn is about the size
@@ -115,7 +113,7 @@ public sealed class LazyTileSource : ITileSource
         get
         {
             lock (_gate)
-                return _tiles.Values.Sum(RasterLargeContent.Bytes);
+                return _tiles.Values.Sum(ImageBytes.Of);
         }
     }
 
@@ -463,7 +461,7 @@ public sealed class LazyTileSource : ITileSource
     /// </summary>
     private void Trim()
     {
-        var resident = _tiles.Values.Sum(RasterLargeContent.Bytes);
+        var resident = _tiles.Values.Sum(ImageBytes.Of);
 
         for (var i = 0; i < _recent.Count && resident > _residentByteBudget; i++)
         {
@@ -472,7 +470,7 @@ public sealed class LazyTileSource : ITileSource
             if (_wanted.Contains(key) || _borrowed.Contains(key) || !_tiles.TryGetValue(key, out var image))
                 continue;
 
-            resident -= RasterLargeContent.Bytes(image);
+            resident -= ImageBytes.Of(image);
 
             image.Dispose();
             _tiles.Remove(key);

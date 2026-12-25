@@ -60,13 +60,11 @@ public partial class SdlCore
 
                 case EventType.WindowEnterFullscreen:
                     _isFullscreen = true;
-                    _renderer.IsFullscreen = true;
                     Logger.Debug($"[EventHandler] Fullscreen: {_isFullscreen}");
                     break;
 
                 case EventType.WindowLeaveFullscreen:
                     _isFullscreen = false;
-                    _renderer.IsFullscreen = false;
                     Logger.Debug($"[EventHandler] Fullscreen: {_isFullscreen}");
                     break;
 
@@ -85,6 +83,9 @@ public partial class SdlCore
         if (_displayMode == DisplayMode.FitToScreen && _composite != null)
             UpdateFitToScreen();
 
+        _ui.PointerScale = PointerScaleOf(bounds);
+        _ui.Invalidate();
+
         Publish(new DrawableSizeChangedEvent(bounds.PixelWidth, bounds.PixelHeight, bounds.Scale, bounds.ContentScale));
     }
 
@@ -95,18 +96,26 @@ public partial class SdlCore
         var displayScale = GetWindowDisplayScale(_window);
         var displayId = GetDisplayForWindow(_window);
         GetDisplayBounds(displayId, out var displayBounds);
-        Publish(new DisplayBoundsChangedEvent((int)(displayBounds.W * displayScale), (int)(displayBounds.H * displayScale), displayId));
+        Publish(new DisplayBoundsChangedEvent((int)(displayBounds.W * displayScale), (int)(displayBounds.H * displayScale)));
     }
 
     private void OnMouseButtonDown(Event e)
     {
         // The chevrons answer a right click with first / last image.  This has
-        // to run before the UI pass, which only knows about the left button.
+        // to run before the UI/context-menu pass, which only knows the left button.
         if (e.Button.Button == ButtonRight &&
-            _renderer.UIManager.TryHandleSecondaryClick(e.Motion.X, e.Motion.Y))
+            _ui.TryHandleSecondaryClick(e.Motion.X, e.Motion.Y))
             return;
 
-        if (_renderer.UIManager.HandlePointerDown(e.Motion.X, e.Motion.Y))
+        if (e.Button.Button == ButtonRight)
+        {
+            if (!_isPanning)
+                _ui.HandleContextClick(e.Button.X, e.Button.Y);
+
+            return;
+        }
+
+        if (_ui.HandlePointerDown(e.Motion.X, e.Motion.Y))
             return;
 
         switch (e.Button.Button)
@@ -126,7 +135,10 @@ public partial class SdlCore
             return;
         }
 
-        if (_renderer.UIManager.HandlePointerUp(e.Motion.X, e.Motion.Y))
+        if (e.Button.Button == ButtonRight)
+            return;
+
+        if (_ui.HandlePointerUp(e.Motion.X, e.Motion.Y))
             return;
 
         switch (e.Button.Button)
@@ -139,7 +151,7 @@ public partial class SdlCore
 
     private void OnMouseMotion(Event e)
     {
-        _renderer.UIManager.HandlePointerMove(e.Motion.X, e.Motion.Y);
+        _ui.HandlePointerMove(e.Motion.X, e.Motion.Y);
 
         if (_isPanning)
             HandlePanning(e.Motion.X, e.Motion.Y);
@@ -149,7 +161,7 @@ public partial class SdlCore
     {
         // e.Wheel.X (horizontal) is intentionally dropped: no UI component scrolls
         // sideways, and zooming reads the vertical delta only. Maybe in future.
-        if (_renderer.UIManager.HandleScroll(e.Wheel.MouseX, e.Wheel.MouseY, e.Wheel.Y))
+        if (_ui.HandleScroll(e.Wheel.MouseX, e.Wheel.MouseY, e.Wheel.Y))
             return;
 
 

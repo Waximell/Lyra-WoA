@@ -1,5 +1,6 @@
 using Lyra.Common.Settings.Enums;
 using Lyra.Imaging.Content;
+using Lyra.Renderer;
 using static SDL3.SDL;
 
 namespace Lyra.SdlCore;
@@ -45,6 +46,17 @@ public static class DimensionHelper
 
         zoomPercentage = GetZoomToFitScreen(window, compositeLogicalWidth, compositeLogicalHeight);
         return DisplayMode.FitToScreen;
+    }
+
+    public static DisplayMode GetLockedDisplayMode(float zoomPercentage, float fitZoom)
+    {
+        if (IsActualSize(zoomPercentage))
+            return DisplayMode.OriginalImageSize;
+
+        if (fitZoom > 0 && MathF.Abs(zoomPercentage - fitZoom) <= fitZoom * FitSnapTolerance)
+            return DisplayMode.FitToScreen;
+
+        return DisplayMode.Free;
     }
 
     public static PixelSize GetDrawableSize(IntPtr window)
