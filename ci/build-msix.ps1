@@ -251,21 +251,21 @@ finally { $source.Dispose() }
 #
 # The single uap:FileTypeAssociation in AppxManifest.xml points at
 # Assets\filetype.png.  Without it Explorer falls back to the app's
-# Square44x44Logo for every associated file.  Scale variants let the shell
-# pick a crisp asset at high DPI; resources.pri (step 3) indexes them all.
-# The source artwork keeps its own 256x256 canvas (a document shape, not a
-# square tile), so it is only downscaled, never cropped.
+# Square44x44Logo for every associated file.  The shell asks for specific
+# target sizes, so we ship a targetsize-* variant per size; resources.pri
+# (step 3) indexes them all.  The source artwork keeps its own 256x256 canvas
+# (a document shape, not a square tile), so it is only downscaled, never
+# cropped.  filetype.png stays as the unqualified fallback (44px).
 
 Write-Host '==> generating file association logo assets'
 $ftSource = [System.Drawing.Image]::FromFile($FileTypeIcon)
 try {
     $fileType = @(
-        @{ File = 'filetype.png';           Size = 44 }
-        @{ File = 'filetype.scale-100.png'; Size = 44 }
-        @{ File = 'filetype.scale-125.png'; Size = 55 }
-        @{ File = 'filetype.scale-150.png'; Size = 66 }
-        @{ File = 'filetype.scale-200.png'; Size = 88 }
+        @{ File = 'filetype.png'; Size = 44 }
     )
+    foreach ($size in 16, 20, 24, 32, 40, 48, 64, 256) {
+        $fileType += @{ File = ('filetype.targetsize-{0}.png' -f $size); Size = $size }
+    }
 
     foreach ($item in $fileType) {
         $bmp = [System.Drawing.Bitmap]::new($item.Size, $item.Size)
