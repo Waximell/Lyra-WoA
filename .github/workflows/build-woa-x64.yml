@@ -23,12 +23,6 @@ on:
         required: true
         default: '0.6.0.8'
         type: string
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/build-woa-x64.yml'
-      - 'ci/**'
-      - 'packaging/**'
 
 permissions:
   contents: read
@@ -144,7 +138,7 @@ jobs:
       - name: Provide release/VERSION
         shell: pwsh
         env:
-          VERSION: ${{ inputs.version || '0.6.0.8' }}
+          VERSION: ${{ inputs.version }}
         run: |
           New-Item -ItemType Directory -Path release -Force | Out-Null
           Set-Content release/VERSION $env:VERSION -NoNewline -Encoding utf8
@@ -237,7 +231,7 @@ jobs:
         shell: pwsh
         env:
           PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
-          VERSION: ${{ inputs.version || '0.6.0.8' }}
+          VERSION: ${{ inputs.version }}
         run: |
           ./ci/build-msix.ps1 `
             -PublishDir out/publish `
