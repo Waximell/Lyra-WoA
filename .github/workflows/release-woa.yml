@@ -1,0 +1,97 @@
+name: Release
+
+# One manual switch for a complete release, so a single run does everything:
+#   build ARM64 + x64 (reusable workflow calls, version passed in)
+#   -> create/update the GitHub Release (tag + title live here, not in the builds)
+#   -> bundle both MSIX packages into one .msixbundle and upload it.
+#
+# The two build workflows still run on push, but only as artifact producers:
+# they never create a tag or touch the release page.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, e.g. 0.6.0.9 (tag = v<version>-woa, MSIX version = <version>)'
+        required: true
+        type: string
+      release:
+        description: 'Create/update the GitHub Release and build the .msixbundle'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: release-woa
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-arm64:
+    name: build ARM64
+    uses: ./.github/workflows/build-woa.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
+
+  build-x64:
+    name: build x64
+    uses: ./.github/workflows/build-woa-x64.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
+
+  publish:
+    name: publish release
+    needs: [build-arm64, build-x64]
+    if: ${{ inputs.release }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: LyraViewer-windows-*
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}-woa"
+          TITLE="Lyra Viewer ${VERSION} (Windows Msixbundle)"
+          assets=(
+            dist/LyraViewer-windows-arm64.zip
+            dist/LyraViewer-windows-arm64.msix
+            dist/LyraViewer-windows-x64.zip
+            dist/LyraViewer-windows-x64.msix
+          )
+          for a in "${assets[@]}"; do
+            test -f "$a" || { echo "missing asset: $a"; exit 1; }
+          done
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$REPO" --title "$TITLE"
+            gh release upload "$TAG" "${assets[@]}" --repo "$REPO" --clobber
+          else
+            # Body intentionally left empty: the release notes are written by hand.
+            gh release create "$TAG" "${assets[@]}" \
+              --repo "$REPO" \
+              --title "$TITLE" \
+              --notes ""
+          fi
+
+  bundle:
+    name: bundle MSIX
+    needs: [publish]
+    if: ${{ inputs.release }}
+    uses: ./.github/workflows/bundle-msix.yml
+    with:
+      tag: v${{ inputs.version }}-woa
+      asset_name: LyraViewer-windows.msixbundle
+    secrets: inherit

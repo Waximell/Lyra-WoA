@@ -8,6 +8,17 @@ name: Bundle MSIX
 # rebuilds the bundle from the current release assets and overwrites it.
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag holding the two .msix assets
+        required: true
+        type: string
+      asset_name:
+        description: File name of the bundle to upload
+        required: false
+        default: LyraViewer-windows.msixbundle
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -18,10 +29,6 @@ on:
         description: File name of the bundle to upload
         required: true
         default: LyraViewer-windows.msixbundle
-
-concurrency:
-  group: bundle-msix-${{ inputs.tag }}
-  cancel-in-progress: false
 
 permissions:
   contents: write
