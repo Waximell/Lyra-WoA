@@ -52,6 +52,7 @@ __ARCH__       ProcessorArchitecture: arm64 or x64, from the -Architecture param
       <Extensions>
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="lyra.image">
+            <uap:Logo>Assets\filetype.png</uap:Logo>
             <uap:SupportedFileTypes>
               <!-- PNG family -->
               <uap:FileType>.png</uap:FileType>

@@ -44,6 +44,7 @@ param(
     [string]$Publisher = 'CN=Waximell, C=CN',
     [ValidateSet('arm64', 'x64', 'x86')][string]$Architecture = 'arm64',
     [string]$AppIcon = (Join-Path $PSScriptRoot '..\Lyra.Core\Resources\AppIcon.png'),
+    [string]$FileTypeIcon = (Join-Path $PSScriptRoot '..\packaging\msix\LyraExtensions.png'),
     [string]$ManifestTemplate = (Join-Path $PSScriptRoot '..\packaging\msix\AppxManifest.xml'),
     [string]$WorkDir
 )
@@ -86,12 +87,14 @@ $PublishDir = [IO.Path]::GetFullPath($PublishDir, $PWD)
 $OutFile = [IO.Path]::GetFullPath($OutFile, $PWD)
 $CertPath = [IO.Path]::GetFullPath($CertPath, $PWD)
 $AppIcon = [IO.Path]::GetFullPath($AppIcon, $PWD)
+$FileTypeIcon = [IO.Path]::GetFullPath($FileTypeIcon, $PWD)
 $ManifestTemplate = [IO.Path]::GetFullPath($ManifestTemplate, $PWD)
 
 if (-not (Test-Path (Join-Path $PublishDir 'LyraViewer.exe'))) {
     throw "PublishDir '$PublishDir' does not contain LyraViewer.exe."
 }
 if (-not (Test-Path $AppIcon)) { throw "App icon '$AppIcon' not found." }
+if (-not (Test-Path $FileTypeIcon)) { throw "File type icon '$FileTypeIcon' not found." }
 if (-not (Test-Path $ManifestTemplate)) { throw "Manifest template '$ManifestTemplate' not found." }
 if (-not (Test-Path $CertPath)) { throw "Certificate '$CertPath' not found." }
 
@@ -241,6 +244,45 @@ try {
     $art.Dispose()
 }
 finally { $source.Dispose() }
+
+# ---------------------------------------------------------------------------
+# 2b. File association logo
+# ---------------------------------------------------------------------------
+#
+# The single uap:FileTypeAssociation in AppxManifest.xml points at
+# Assets\filetype.png.  Without it Explorer falls back to the app's
+# Square44x44Logo for every associated file.  Scale variants let the shell
+# pick a crisp asset at high DPI; resources.pri (step 3) indexes them all.
+# The source artwork keeps its own 256x256 canvas (a document shape, not a
+# square tile), so it is only downscaled, never cropped.
+
+Write-Host '==> generating file association logo assets'
+$ftSource = [System.Drawing.Image]::FromFile($FileTypeIcon)
+try {
+    $fileType = @(
+        @{ File = 'filetype.png';           Size = 44 }
+        @{ File = 'filetype.scale-100.png'; Size = 44 }
+        @{ File = 'filetype.scale-125.png'; Size = 55 }
+        @{ File = 'filetype.scale-150.png'; Size = 66 }
+        @{ File = 'filetype.scale-200.png'; Size = 88 }
+    )
+
+    foreach ($item in $fileType) {
+        $bmp = [System.Drawing.Bitmap]::new($item.Size, $item.Size)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.Clear([System.Drawing.Color]::Transparent)
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+            $g.DrawImage($ftSource, 0, 0, $item.Size, $item.Size)
+        }
+        finally { $g.Dispose() }
+        $bmp.Save((Join-Path $assets $item.File), [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+    }
+}
+finally { $ftSource.Dispose() }
 
 (Get-ChildItem $assets -File).Count | ForEach-Object { "$_ asset files generated" } | Write-Host
 
