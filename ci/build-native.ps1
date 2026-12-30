@@ -130,11 +130,17 @@ Get-ChildItem (Join-Path $installed 'include\jxl') -File -EA 0 |
 # ------------------------------------------------- 3. basis_universal sources ---
 Write-Step 'fetching basis_universal transcoder sources'
 $basisDir = Join-Path $repo 'native\BasisWrapper\basis_universal'
+# Pinned: Basis Universal v3.0 (2026-12-29, f39b260) changed basisu_transcoder_init()
+# from zero arguments to `basisu_transcoder_init(bool use_simd_if_available)`.
+# native/BasisWrapper/basis_native.cpp still calls the zero-argument form (Lyra 219dda5),
+# so building against main fails with C2660.  This is the last commit before v3.0 and
+# the tree the earlier green builds compiled against.  Bump it once the wrapper moves.
+$basisCommit = 'c0a6c16fdc2bc1e0c8478d5834fec88af3550e6a'
 if (-not (Test-Path (Join-Path $basisDir 'transcoder\basisu_transcoder.cpp'))) {
     if (Test-Path $basisDir) { Remove-Item $basisDir -Recurse -Force }
     # Only transcoder/ is compiled... but with BASISD_SUPPORT_KTX2_ZSTD the transcoder does
     # `#include "../zstd/zstd.h"`, so the vendored zstd/ headers must be present too.
-    git clone --depth 1 --filter=blob:none --sparse `
+    git clone --depth 1 --filter=blob:none --no-checkout `
         https://github.com/BinomialLLC/basis_universal $basisDir
     if ($LASTEXITCODE -ne 0) { throw 'git clone of basis_universal failed' }
     git -C $basisDir sparse-checkout set transcoder zstd
@@ -142,6 +148,10 @@ if (-not (Test-Path (Join-Path $basisDir 'transcoder\basisu_transcoder.cpp'))) {
 } else {
     Write-Host 'basis_universal already present'
 }
+git -C $basisDir fetch --depth 1 origin $basisCommit
+if ($LASTEXITCODE -ne 0) { throw "git fetch of basis_universal $basisCommit failed" }
+git -C $basisDir checkout --detach FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { throw 'git checkout of pinned basis_universal failed' }
 if (-not (Test-Path (Join-Path $basisDir 'zstd\zstd.h'))) {
     Write-Host 'adding zstd/ to the sparse checkout (transcoder includes ../zstd/zstd.h)'
     git -C $basisDir sparse-checkout set transcoder zstd
